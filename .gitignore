@@ -1,0 +1,7 @@
+/target
+examples/target
+xtask/target
+notes/*
+*.csv
+*.nor
+*.txt
