@@ -40,6 +40,8 @@ impl<'a> LsaWriter<'a> {
     pub const MAX_PAYLOAD_SIZE: usize = VariableU14::MAX_2_BYTE_VALUE as usize;
 
     /// Constructor.
+    /// # Panics
+    /// Panics if the log size is not a multiple of `PAGE_SIZE`.
     #[cfg(feature = "rp")]
     pub fn new(log: &'a mut [u8]) -> Self {
         // The log length must be a multiple of PAGE_SIZE

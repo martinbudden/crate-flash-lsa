@@ -32,8 +32,19 @@ The values `0`, and `16,447` (`0x403F`) are reserved for system use. This gives 
 
 So the absolute maximum amount of data that can be stored is `16,446*16,446 = 270,470,916` bytes, although that is an unlikely scenario.
 
+### Performance characteristics
+
 Because the log has to be walked to access a record, access times are **O(N)** where **N** is the total number of
 records (including deleted records) stored.
+
+1. Reading a record: **O(N)**.
+2. Writing a record: **O(N)** scan followed by an append.
+3. Deleting a record: **O(N)** scan followed by a clearing a flash bit.
+4. Garbage collection: **O(N)** scan and copying of live records.
+
+The fundamental trade-off is that the implementation favours write simplicity over read performance.
+This is appropriate for configuration storage, where reads are relatively infrequent and datasets are small.
+It is less appropriate as a general-purpose database.
 
 ### How much flash memory should I allocate for `flash-lsa`?
 

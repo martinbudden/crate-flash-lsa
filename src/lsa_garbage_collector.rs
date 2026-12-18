@@ -24,8 +24,7 @@ impl<'a> LsaWriter<'a> {
 }
 
 impl LsaWriter<'_> {
-    /// Compacts an N-sector dirty log, writing live records sequentially
-    /// into a clean destination flash region.
+    /// Compacts an N-sector dirty log, writing live records sequentially into a clean destination flash region.
     ///
     /// # Errors
     /// Returns error if there is a parsing error.
@@ -34,97 +33,112 @@ impl LsaWriter<'_> {
         dst: &mut LsaWriter<'_>,
         current_generation: u32,
     ) -> Result<usize, LsaError> {
-        // TODO erase the clean bank.
-        const ERASED_BYTE:u8 = 0xFF;
+        // TODO: currently garbage collection copies all live records, should be changed not to copy duplicate keys.
+        const ERASED_BYTE: u8 = 0xFF;
         const LIVE_BIT_MASK: u8 = 0x7F;
 
         let mut page_buffer = [ERASED_BYTE; Self::PAGE_SIZE];
 
-        // Write the sentinel record, increasing the generation by 1.
+        // Write the sentinel record.
         page_buffer[0..2].copy_from_slice(&Key::SENTINEL.to_be_bytes());
         page_buffer[2] = LsaReader::SENTINEL_PAYLOAD_SIZE_U8;
         page_buffer[3..7].copy_from_slice(&current_generation.wrapping_add(1).to_be_bytes());
-        page_buffer[7] = 0xFF; // filler
+        page_buffer[7] = ERASED_BYTE;
 
         let mut dst_flash_offset = dst.bank_start;
+        let mut dst_cursor = LsaReader::SENTINEL_RECORD_SIZE;
 
-        #[allow(clippy::cast_possible_truncation)]
-        let dst_bank_sector_count = dst.log.len() / Self::SECTOR_SIZE;
-        let dst_max_offset = dst.bank_start + dst_bank_sector_count * Self::SECTOR_SIZE;
+        let dst_max_offset = dst.bank_start.checked_add(dst.log.len()).ok_or(LsaError::FlashMemoryFull)?;
 
-        // Step over the SENTINEL record in the old log, if there is one.
+        // Skip the existing sentinel.
         let mut src_cursor = 0;
-        if self.log.len() >= LsaReader::SENTINEL_RECORD_SIZE {
-            let key = Key::from_log_cursor(self.log, src_cursor);
-            if key == Key::SENTINEL {
-                src_cursor += LsaReader::SENTINEL_RECORD_SIZE;
-            }
+
+        if self.log.len() >= LsaReader::SENTINEL_RECORD_SIZE && Key::from_log_cursor(self.log, 0) == Key::SENTINEL {
+            src_cursor += LsaReader::SENTINEL_RECORD_SIZE;
         }
 
-        // Walk through the old log.
-        let mut dst_cursor = LsaReader::SENTINEL_RECORD_SIZE; // Start packing user records after the sentinel
+        // Flush a complete destination page.
+        let flush_page = |dst: &mut LsaWriter<'_>,
+                          offset: &mut usize,
+                          buffer: &[u8; LsaWriter::PAGE_SIZE],
+                          max_offset: usize|
+         -> Result<(), LsaError> {
+            let end = offset.checked_add(Self::PAGE_SIZE).ok_or(LsaError::FlashMemoryFull)?;
+            if end > max_offset {
+                return Err(LsaError::FlashMemoryFull);
+            }
+            dst.write_page_to_flash(*offset, buffer)?;
+            *offset = end;
+            Ok(())
+        };
+
+        // Scan source records.
         while src_cursor < self.log.len() {
+            // An erased key marks the end of the log.
+            if self.log[src_cursor] == ERASED_BYTE {
+                break;
+            }
             let key = Key::from_log_cursor(self.log, src_cursor);
             let k_size = RecordHeader::k_size(self.log[src_cursor]);
-            let l_size = RecordHeader::l_size(self.log[src_cursor + k_size]);
-            if src_cursor + l_size > self.log.len() {
+            let header_pos = src_cursor.checked_add(k_size).ok_or(LsaError::ReadPastEndOfLog)?;
+            if header_pos >= self.log.len() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
-
+            let l_size = RecordHeader::l_size(self.log[header_pos]);
+            let header_size = k_size + l_size;
+            let header_end = src_cursor.checked_add(header_size).ok_or(LsaError::ReadPastEndOfLog)?;
+            if header_end > self.log.len() {
+                return Err(LsaError::ReadPastEndOfLog);
+            }
             let payload_size = if l_size == 1 {
-                self.log[src_cursor + k_size] as usize
+                self.log[header_pos] as usize
             } else {
-                let bytes = [self.log[src_cursor + k_size] & LIVE_BIT_MASK, self.log[src_cursor + k_size + 1]];
+                let bytes = [self.log[header_pos] & LIVE_BIT_MASK, self.log[header_pos + 1]];
                 (u16::from_be_bytes(bytes) + 128) as usize
             };
 
-            let record_size = k_size + l_size + payload_size;
-            if src_cursor + record_size > self.log.len() {
+            let record_size = header_size.checked_add(payload_size).ok_or(LsaError::ReadPastEndOfLog)?;
+            let src_record_end = src_cursor.checked_add(record_size).ok_or(LsaError::ReadPastEndOfLog)?;
+            if src_record_end > self.log.len() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
 
-            // Stop early if we hit unwritten padding at the end of the log
-            if key == Key::ERASED_FLASH_WORD {
-                break;
-            }
-
-            // If the record is live, then copy it to the new log.
+            // Copy live records, allowing them to span pages.
             if (key & Key::LIVE_BIT_MASK) != 0 {
-                // Check if this record will overflow the page buffer
-                if dst_cursor + record_size > Self::PAGE_SIZE {
-                    // Safety check: Do we have another clean sector left to write to?
-                    if dst_flash_offset >= dst_max_offset {
-                        return Err(LsaError::FlashMemoryFull); // Live data outgrew target bank size
+                let mut record_offset = src_cursor;
+                let mut remaining = record_size;
+
+                while remaining > 0 {
+                    let available = Self::PAGE_SIZE - dst_cursor;
+                    let copy_size = remaining.min(available);
+
+                    let src_end = record_offset + copy_size;
+                    let dst_end = dst_cursor + copy_size;
+
+                    page_buffer[dst_cursor..dst_end].copy_from_slice(&self.log[record_offset..src_end]);
+
+                    record_offset = src_end;
+                    dst_cursor = dst_end;
+                    remaining -= copy_size;
+
+                    // Flush whenever the page is full.
+                    if dst_cursor == Self::PAGE_SIZE {
+                        flush_page(dst, &mut dst_flash_offset, &page_buffer, dst_max_offset)?;
+
+                        dst_cursor = 0;
+                        page_buffer.fill(ERASED_BYTE);
                     }
-                    // Write the page buffer to physical flash
-                    dst.write_page_to_flash(dst.bank_start, &page_buffer)?;
-                    // Advance our hardware flash pointers and set the page buffer to erased flash values
-                    dst_flash_offset += Self::PAGE_SIZE;
-                    dst_cursor = 0;
-                    page_buffer.fill(ERASED_BYTE);
                 }
-
-                // Copy the live record into the page buffer
-                let src_bytes = &self.log[src_cursor..(src_cursor + record_size)];
-                page_buffer[dst_cursor..dst_cursor + record_size].copy_from_slice(src_bytes);
-                dst_cursor += record_size;
             }
-
-            src_cursor += record_size;
+            src_cursor = src_record_end;
         }
 
-        // Write any remaining live data left in the page buffer
+        // Flush the final partially filled page.
         if dst_cursor > 0 {
-            if dst_flash_offset >= dst_max_offset {
-                return Err(LsaError::FlashWriteError);
-            }
-            self.write_page_to_flash(dst_flash_offset, &page_buffer)?;
-            dst_flash_offset += Self::PAGE_SIZE;
+            flush_page(dst, &mut dst_flash_offset, &page_buffer, dst_max_offset)?;
         }
 
-        // Return the total physical flash space consumed by the new compacted log
-        let total_bytes_written = dst_flash_offset - dst.bank_start;
-        Ok(total_bytes_written)
+        Ok(dst_flash_offset - dst.bank_start)
     }
 }
 

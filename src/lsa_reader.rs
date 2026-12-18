@@ -9,7 +9,7 @@ use super::{Key, RecordHeader};
 // Return errors for malformed records.
 // Never index beyond the source buffer.
 //pub struct LiveRecordIterator<'a> {
-    // Source log and current cursor.
+// Source log and current cursor.
 //}
 
 /// Reader for Log Structured Array.
@@ -83,42 +83,45 @@ impl LsaReader<'_> {
     ///
     /// # Errors
     pub(crate) fn read_record_by_walking_log(log: &[u8], key: u16) -> Result<Option<KlvRecord<'_>>, LsaError> {
-        //let mut log = log;
         if !Key::is_valid(key) {
             return Err(LsaError::InvalidKey);
         }
         let key = key | Key::LIVE_BIT_MASK;
-
+        let mut found_record: Option<KlvRecord<'_>> = None;
         // Walk the log until it runs out of data
         let mut cursor = 0;
         while cursor < log.len() {
             let hdr = RecordHeader::from_log_cursor(log, cursor)?;
-            // Stop early if we hit unwritten padding at the end of the log
+            // Stop at unwritten flash, retaining any record already found.
             if hdr.key == Key::ERASED_FLASH_WORD {
-                return Ok(None);
+                break;
             }
-
-            // Advance the cursor past the header we just read.
-            cursor += hdr.k_size + hdr.l_size;
+            // Advance past the record header.
+            let header_size = hdr.k_size.checked_add(hdr.l_size).ok_or(LsaError::OffsetOverflow)?;
+            cursor = cursor.checked_add(header_size).ok_or(LsaError::OffsetOverflow)?;
+            if cursor > log.len() {
+                return Err(LsaError::ReadPastEndOfLog);
+            }
             // Check that the payload doesn't extend past the end of the log.
             let payload_end = cursor.checked_add(hdr.payload_size).ok_or(LsaError::OffsetOverflow)?;
             if payload_end > log.len() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
-
             // Check if this is the record we are looking for.
             if hdr.key == key {
-                return Ok(Some(KlvRecord {
+                found_record = Some(KlvRecord {
                     key: hdr.key & Key::ID_MASK,                    // strip away the live bit
                     value: &log[cursor..cursor + hdr.payload_size], // slice out the payload
-                }));
+                });
+                // We can't just return with the found record, since if a delete failed half way through,
+                // there may be another record with the same key, which would supersede this record.
             }
-            // Advance the cursor past the payload to the start of the next record
-            cursor += hdr.payload_size;
+
+            // Advance to the next record.
+            cursor = payload_end;
         }
 
-        // We have walked the entire log and did not find the key, so return `None`.
-        Ok(None)
+        Ok(found_record)
     }
 
     /// Helper to parse the generation counter from the first record if it matches the sentinel.
