@@ -19,11 +19,7 @@ impl From<embassy_rp::flash::Error> for LsaError {
 
 impl LsaWriter<'_> {
     /// # Errors
-    pub fn write_page_to_flash(
-        &mut self,
-        bank_start: usize,
-        page_buffer: &[u8; LsaWriter::PAGE_SIZE],
-    ) -> Result<(), LsaError> {
+    pub fn write_page_to_flash(&mut self, bank_start: usize, page_buffer: &[u8]) -> Result<(), LsaError> {
         if !bank_start.is_multiple_of(Self::PAGE_SIZE) {
             return Err(LsaError::FlashUnaligned);
         }
@@ -98,6 +94,7 @@ impl LsaWriter<'_> {
 
         Ok(())
     }
+
     #[allow(unused)]
     /// # Errors
     pub fn erase_flash_sector(&mut self, log_offset: usize) -> Result<(), LsaError> {

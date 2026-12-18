@@ -41,11 +41,11 @@ impl<'a> LsaWriter<'a> {
 
     /// Constructor.
     /// # Panics
-    /// Panics if the log size is not a multiple of `PAGE_SIZE`.
+    /// Panics if the log size is not a multiple of `SECTOR_SIZE`.
     #[cfg(feature = "rp")]
     pub fn new(log: &'a mut [u8]) -> Self {
-        // The log length must be a multiple of PAGE_SIZE
-        assert_eq!(log.len() % Self::PAGE_SIZE, 0);
+        // The log length must be a multiple of SECTOR_SIZE
+        assert_eq!(log.len() % Self::SECTOR, 0);
         // Take ownership of the hardware peripherals block
         #[allow(clippy::default_trait_access)]
         let peripherals = embassy_rp::init(Default::default());
@@ -80,9 +80,9 @@ impl LsaWriter<'_> {
         super::LsaReader::read_record_by_walking_log(self.log, key)
     }
 
-    /// Delete the record with the given key by clearing its live bit.
-    /// Returns `Ok(Some(record_cursor))` if the record was found and deleted.
-    /// Returns `Ok(None)` if no record was no record with the given key.
+    /// Delete the record(s) with the given key by clearing its live bit.
+    /// Returns `Ok(Some(record_cursor))` if a record was found and deleted.
+    /// Returns `Ok(None)` if there was no record with the given key.
     /// # Errors
     /// Returns error if there is an invalid key.
     pub fn delete_record(&mut self, key: u16) -> Result<Option<usize>, LsaError> {
@@ -92,33 +92,35 @@ impl LsaWriter<'_> {
         let key = key | Key::LIVE_BIT_MASK;
         let k_size = Key::key_size_unchecked(key);
 
-        // Walk the flash looking for a record with the given key.
+        // Walk the flash looking for all live records with the given key.
         let mut read_cursor = 0;
-        let mut found_record_cursor: Option<usize> = None;
-        while read_cursor + k_size <= self.log.len() && found_record_cursor.is_none() {
-            let hdr_key = Key::from_log_cursor(self.log, read_cursor);
+        let mut first_deleted_cursor: Option<usize> = None;
+        while read_cursor + k_size <= self.log.len() {
+            let (hdr_key, _k_size) = Key::decode(self.log, read_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
             // Stop early if we hit unwritten padding at the end of the log
             if hdr_key == Key::ERASED_FLASH_WORD {
-                if found_record_cursor.is_none() {
-                    return Err(LsaError::ReadPastEndOfLog);
-                }
-                // we have already found a record with the requested key, so we need to delete
                 break;
             }
-            if hdr_key == key {
-                found_record_cursor = Some(read_cursor);
-            }
             let hdr = RecordHeader::from_log_cursor(self.log, read_cursor)?;
-            read_cursor += hdr.k_size + hdr.l_size + hdr.payload_size;
+            if hdr_key == key {
+                // If we have found a record with the given key, then delete it by clearing its live bit.
+                self.clear_live_bit(read_cursor)?;
+                if first_deleted_cursor.is_none() {
+                    first_deleted_cursor = Some(read_cursor);
+                }
+            }
+            read_cursor = read_cursor
+                .checked_add(hdr.k_size)
+                .and_then(|cursor| cursor.checked_add(hdr.l_size))
+                .and_then(|cursor| cursor.checked_add(hdr.payload_size))
+                .ok_or(LsaError::OffsetOverflow)?;
+            if read_cursor > self.log.len() {
+                return Err(LsaError::ReadPastEndOfLog);
+            }
         }
 
-        // If we have found the record with the given key, then delete it by clearing its live bit.
-        if let Some(cursor) = found_record_cursor {
-            #[allow(clippy::cast_possible_truncation)]
-            self.clear_live_bit(cursor)?;
-            return Ok(found_record_cursor);
-        }
-        Ok(None)
+        // Idempotent: None means there was nothing to delete.
+        Ok(first_deleted_cursor)
     }
 
     /// Writes a record by writing to flash in sequential, 256-byte chunks.
@@ -139,31 +141,48 @@ impl LsaWriter<'_> {
 
         let mut cursor = 0;
         let mut found_key_cursor: Option<usize> = None;
-        let result = RecordHeader::from_log_cursor(self.log, cursor);
-        if let Ok(mut hdr) = result {
-            // log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
-            while hdr.key != Key::ERASED_FLASH_WORD {
-                if hdr.key == key_live {
-                    // Check if the found record is the same as the one we want to write.
-                    // If it is, then we don't need to write it.
-                    let found_payload_offset = cursor + hdr.k_size + hdr.l_size;
-                    if hdr.payload_size == data.len()
-                        && data == &self.log[found_payload_offset..found_payload_offset + hdr.payload_size]
-                    {
-                        return Ok(Some(()));
-                    }
-                    // Otherwise save the cursor, so we can delete the record later.
-                    found_key_cursor = Some(cursor);
-                }
-                //log::info!("flash {0}, {1}, {2}, {3}", self.log[read_cursor],self.log[read_cursor+1],self.log[read_cursor+2],self.log[read_cursor+4]);
 
-                //log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
-                cursor += hdr.k_size + hdr.l_size + hdr.payload_size;
-                hdr = RecordHeader::from_log_cursor(self.log, cursor)?;
-                log::info!("read_cursor {cursor}");
+        // Parse the first record.
+        // An erased flash region returns ERASED_FLASH_WORD.
+        // Any genuine parsing error is propagated to the caller.
+        let mut hdr = RecordHeader::from_log_cursor(self.log, cursor)?;
+
+        // log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
+        while hdr.key != Key::ERASED_FLASH_WORD {
+            if hdr.key == key_live {
+                // Check if the found record is the same as the one we want to write.
+                // If it is, then we don't need to write it.
+                let found_payload_offset = cursor + hdr.k_size + hdr.l_size;
+                let found_payload_end = found_payload_offset + hdr.payload_size;
+
+                if hdr.payload_size == data.len() && data == &self.log[found_payload_offset..found_payload_end] {
+                    return Ok(Some(()));
+                }
+
+                // Otherwise save the cursor, so we can delete the record later.
+                // after the new record has been successfully written.
+                found_key_cursor = Some(cursor);
             }
-            // cursor now points to unwritten flash at end of log.
+
+            //log::info!("flash {0}, {1}, {2}, {3}", self.log[read_cursor],self.log[read_cursor+1],self.log[read_cursor+2],self.log[read_cursor+4]);
+            //log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
+            // Advance to the next record.
+            cursor = cursor
+                .checked_add(hdr.k_size)
+                .and_then(|v| v.checked_add(hdr.l_size))
+                .and_then(|v| v.checked_add(hdr.payload_size))
+                .ok_or(LsaError::OffsetOverflow)?;
+            if cursor > self.log.len() {
+                return Err(LsaError::ReadPastEndOfLog);
+            }
+            // Parse the next record.
+            // Propagate errors rather than silently ignoring them.
+            hdr = RecordHeader::from_log_cursor(self.log, cursor)?;
+
+            log::info!("read_cursor {cursor}");
         }
+
+        // Cursor now points to unwritten flash at the end of the log.
         log::info!("append_offset {cursor}");
 
         let record_size = Key::key_size_unchecked(key) + VariableU14::encoded_size_unchecked(data.len()) + data.len();
@@ -690,5 +709,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn write_record_propagates_invalid_header_error() {
+        #[allow(clippy::large_stack_arrays)]
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+
+        // Simulate a corrupted record header.
+        flash[0] = 0x00;
+        flash[1] = 0x00;
+
+        let original_flash = flash;
+
+        let mut writer = LsaWriter::new(&mut flash);
+
+        let result = writer.write_record(0x0001, b"hello");
+
+        // The malformed header must produce an error.
+        assert!(result.is_err());
+
+        // No flash contents should have been modified.
+        assert_eq!(writer.log, &original_flash);
     }
 }

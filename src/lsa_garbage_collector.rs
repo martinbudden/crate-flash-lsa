@@ -33,6 +33,7 @@ impl LsaWriter<'_> {
         dst: &mut LsaWriter<'_>,
         current_generation: u32,
     ) -> Result<usize, LsaError> {
+        // Note, this code is still under development.
         // TODO: currently garbage collection copies all live records, should be changed not to copy duplicate keys.
         const ERASED_BYTE: u8 = 0xFF;
         const LIVE_BIT_MASK: u8 = 0x7F;
@@ -53,7 +54,8 @@ impl LsaWriter<'_> {
         // Skip the existing sentinel.
         let mut src_cursor = 0;
 
-        if self.log.len() >= LsaReader::SENTINEL_RECORD_SIZE && Key::from_log_cursor(self.log, 0) == Key::SENTINEL {
+        let (key, _k_size) = Key::decode(self.log, 0).map_err(|_| LsaError::InvalidRecordKey)?;
+        if self.log.len() >= LsaReader::SENTINEL_RECORD_SIZE && key == Key::SENTINEL {
             src_cursor += LsaReader::SENTINEL_RECORD_SIZE;
         }
 
@@ -78,8 +80,7 @@ impl LsaWriter<'_> {
             if self.log[src_cursor] == ERASED_BYTE {
                 break;
             }
-            let key = Key::from_log_cursor(self.log, src_cursor);
-            let k_size = RecordHeader::k_size(self.log[src_cursor]);
+            let (key, k_size) = Key::decode(self.log, src_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
             let header_pos = src_cursor.checked_add(k_size).ok_or(LsaError::ReadPastEndOfLog)?;
             if header_pos >= self.log.len() {
                 return Err(LsaError::ReadPastEndOfLog);

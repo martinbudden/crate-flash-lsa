@@ -50,11 +50,12 @@ impl Key {
         const MASK: u16 = !VariableU14::RESERVED_FLAG_U16;
         VariableU14::encoded_size_unchecked((key & MASK) as usize)
     }
-
+    /// # Errors
     #[inline]
-    #[must_use]
-    pub fn from_log_cursor(log: &[u8], cursor: usize) -> u16 {
-        u16::from_be_bytes([log[cursor], log[cursor + 1]])
+    pub fn decode(log: &[u8], cursor: usize) -> Result<(u16, usize), LsaError> {
+        let end = cursor.checked_add(2).ok_or(LsaError::OffsetOverflow)?;
+        let key_bytes = log.get(cursor..end).ok_or(LsaError::ReadPastEndOfLog)?;
+        VariableU14::decode(key_bytes).map_err(|_| LsaError::InvalidRecordKey)
     }
 }
 
@@ -107,8 +108,7 @@ impl RecordHeader {
     /// Returns error if the log is shorter than the header.
     #[inline]
     pub fn from_log_cursor(log: &[u8], cursor: usize) -> Result<Self, LsaError> {
-        // we need at least 2 bytes, one for the key and one for the length
-        // we have this check because we will eventually change to variable length keys.
+        // We need at least 2 bytes, one for the key and one for the length
         let check_end = cursor.checked_add(2).ok_or(LsaError::OffsetOverflow)?;
         if check_end > log.len() {
             return Err(LsaError::ReadPastEndOfLog);
@@ -117,10 +117,7 @@ impl RecordHeader {
         if log[cursor] == Key::ERASED_FLASH_BYTE && log[cursor + 1] == Key::ERASED_FLASH_BYTE {
             return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_size: 0, k_size: 2, l_size: 1 });
         }
-        let (key, k_size) = VariableU14::decode(&log[cursor..cursor + 2]).map_err(|_| LsaError::InvalidRecordKey)?;
-        //let key = u16::from_be_bytes([log[cursor], log[cursor + 1]]);
-        // Hardcode k_size to 2 for the moment, will eventually be variable length.
-        //let k_size = 2;
+        let (key, k_size) = Key::decode(log, cursor).map_err(|_| LsaError::InvalidRecordKey)?;
         // Stop early if we hit unwritten padding at the end of the log
         if !Key::is_valid(key & Key::ID_MASK) {
             return Err(LsaError::InvalidKey);

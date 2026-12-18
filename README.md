@@ -46,6 +46,16 @@ The fundamental trade-off is that the implementation favours write simplicity ov
 This is appropriate for configuration storage, where reads are relatively infrequent and datasets are small.
 It is less appropriate as a general-purpose database.
 
+### Flash characteristics
+
+`flash-lsa` requires the the underlying flash ROM supports successive 1-to-0 programming of the same flash memory location.
+
+Microcontrollers that support this include:
+
+1. Raspberry Pi pico RP2040 and RP2350 (requires the entire 256-byte page containing the byte to be reprogrammed).
+2. STM32F4 family (can reprogram a single byte).
+3. Some ESP32 microcontrollers (using external SPI-NOR flash).
+
 ### How much flash memory should I allocate for `flash-lsa`?
 
 `flash-lsa` will work using just a single sector (where a sector is the minimum erasable size of flash, `4096` bytes on the Raspberry Pi Pico)
@@ -101,6 +111,8 @@ Bit-7 of byte-1 is used to indicate if a CRC of the payload is stored (represent
 
 1. A length of 0 to 63 is stored in 1 byte (`z0xxxxxx`).
 2. A length of 64 to 16,447 is stored in 2 bytes.The first byte is `z1xxxxxx`. The second byte is `yyyyyyyy`.
+
+Note: CRC checking is not yet implemented.
 
 ### Example
 
