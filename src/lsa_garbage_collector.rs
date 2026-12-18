@@ -47,8 +47,9 @@ impl LsaWriter<'_> {
 
         // Write the sentinel record, increasing the generation by 1.
         page_buffer[0..2].copy_from_slice(&Key::SENTINEL.to_be_bytes());
-        page_buffer[2..4].copy_from_slice(&LsaReader::SENTINEL_KEY_SIZE.to_be_bytes());
-        page_buffer[4..8].copy_from_slice(&current_generation.wrapping_add(1).to_be_bytes());
+        page_buffer[2] = LsaReader::SENTINEL_KEY_SIZE_U8;
+        page_buffer[3..7].copy_from_slice(&current_generation.wrapping_add(1).to_be_bytes());
+        page_buffer[7] = 0xFF; // filler
 
         let mut dst_flash_offset = dst_bank_offset;
 

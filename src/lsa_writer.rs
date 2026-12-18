@@ -10,6 +10,11 @@ const PHYSICAL_FLASH_SIZE: usize = 0x20_0000;
 pub const PHYSICAL_FLASH_SIZE: usize = 0x2000;
 
 /// Writer for Log Structured Array.
+/// The following assumptions are made:
+/// The implementation assumes NOR-style flash with the following characteristics:
+/// 1. Data must be written in 256-byte pages.
+/// 2. Data can be erased in 4096-byte sectors.
+/// 3. Individual bytes allow NOR-style one-to-zero bit transitions.
 #[allow(missing_debug_implementations)]
 pub struct LsaWriter<'a> {
     /// The current memory-mapped slice of the flash bank.
@@ -169,7 +174,6 @@ impl LsaWriter<'_> {
             #[allow(clippy::cast_possible_truncation)]
             let flash_offset = self.bank_offset + found_key_cursor;
             self.clear_live_bit(flash_offset)?;
-            self.flash_write_klv(cursor, key_live, data)?;
             return Ok(Some(()));
         }
         Ok(None)

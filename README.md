@@ -9,7 +9,8 @@ It can be used to save data like API keys, configuration data, network credentia
 The library stores values as **Key Length Value** records in a **Log Structured Array**. That means:
 
 1. New records are appended to the end of the log.
-2. If a record changes, then the current record is marked as deleted, and the changed record is appended to the end of the file.
+2. If a record changes, the changed record is appended to the end of the file and, once that append has completed successfully,
+   the old record is marked as deleted.
 3. To delete a record, it is marked deleted by clearing the top bit of its key. This is possible because flash allows bits to be changed
    from 1 to 0 (flash does not allow bits to be changed from 0 to 1, except by doing a block erase).
 
@@ -20,10 +21,10 @@ This crate is `no_std`, `no alloc`, `no panic`, `no unwrap`, `no expect`, and th
 
 ## Limitations
 
-Data is stored in **Key Length Value** format, using 16-bit keys and 16-bit lengths.
+Data is stored in **Key Length Value** format.
 
-Keys and payload lengths are stored using a `VariableU14` encoding: lengths of `<= 63` are stored in one byte,
-lengths between `128` and `16,447` are stored in two bytes. The maximum allowed value is `16,447 (0x403F)`.
+Keys and payload lengths are stored using a `VariableU14` encoding: values of `<= 63` are stored in one byte,
+values between `64` and `16,447` are stored in two bytes. The maximum allowed value is `16,447 (0x403F)`.
 
 The values `0`, and `16,447` (`0x403F`) are reserved for system use. This gives a total of `16,446` usable values.
 
@@ -92,7 +93,7 @@ Bit-7 of byte-1 is used to indicate if a CRC of the payload is stored (represent
 
 Suppose we now want to store a record with key `0x0721` and value `{ 0x3A, 0x72, 0xFF, 0x11, 0xAA }`.
 The `CVarint14` encoding of `0x0721` is `0x46E1`.
-Because the length is <= 127 the length (`0x05`) will be stored in 1 byte.
+Because the length is <= 63 the length (`0x05`) will be stored in 1 byte.
 If we write to an empty flash, then the first 16 bytes of flash will be:
 
 ```cpp

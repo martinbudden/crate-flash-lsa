@@ -10,7 +10,7 @@ pub struct LsaReader<'a> {
 
 impl<'a> LsaReader<'a> {
     /// Size of sentinel record's key.
-    pub const SENTINEL_KEY_SIZE: usize = 2;
+    pub const SENTINEL_KEY_SIZE_U8: u8 = 1;
     /// Size of sentinel record's payload.
     pub const SENTINEL_PAYLOAD_SIZE: usize = 5;
     /// Size of sentinel record.
