@@ -21,14 +21,14 @@ impl LsaWriter<'_> {
     /// # Errors
     pub fn write_page_to_flash(
         &mut self,
-        bank_offset: usize,
+        bank_start: usize,
         page_buffer: &[u8; LsaWriter::PAGE_SIZE],
     ) -> Result<(), LsaError> {
-        if !bank_offset.is_multiple_of(Self::PAGE_SIZE) {
+        if !bank_start.is_multiple_of(Self::PAGE_SIZE) {
             return Err(LsaError::FlashUnaligned);
         }
 
-        let page_range = bank_offset..bank_offset + page_buffer.len();
+        let page_range = bank_start..bank_start + page_buffer.len();
 
         let flash_page = self.log.get_mut(page_range).ok_or(LsaError::FlashReadError)?;
 
@@ -44,7 +44,7 @@ impl LsaWriter<'_> {
 
         #[cfg(feature = "rp")]
         {
-            let physical_offset = self.bank_offset.checked_add(bank_offset).ok_or(LsaError::FlashOutOfBounds)?;
+            let physical_offset = self.bank_start.checked_add(bank_start).ok_or(LsaError::FlashOutOfBounds)?;
             let physical_offset = u32::try_from(physical_offset).map_err(|_| LsaError::FlashOutOfBounds)?;
             self.flash.blocking_write(physical_offset, page_buffer)?;
         }
@@ -84,7 +84,7 @@ impl LsaWriter<'_> {
         #[cfg(feature = "rp")]
         {
             let mut page_buffer = [0u8; Self::PAGE_SIZE];
-            let physical_page_start = self.bank_offset.checked_add(page_start).ok_or(LsaError::FlashOutOfBounds)?;
+            let physical_page_start = self.bank_start.checked_add(page_start).ok_or(LsaError::FlashOutOfBounds)?;
             let physical_page_start = u32::try_from(physical_page_start).map_err(|_| LsaError::FlashOutOfBounds)?;
             self.flash.blocking_read(physical_page_start, &mut page_buffer).map_err(|_| LsaError::FlashReadError)?;
             let byte = page_buffer[byte_offset];
@@ -121,7 +121,7 @@ impl LsaWriter<'_> {
 
         #[cfg(feature = "rp")]
         {
-            let physical_sector_start = sector_start.checked_add(self.bank_offset).ok_or(LsaError::FlashOutOfBounds)?;
+            let physical_sector_start = sector_start.checked_add(self.bank_start).ok_or(LsaError::FlashOutOfBounds)?;
             let sector_start = u32::try_from(physical_sector_start).map_err(|_| LsaError::FlashOutOfBounds)?;
             self.flash.blocking_read(sector_start, &mut sector_buffer).map_err(|_| LsaError::FlashReadError)?;
             // Don't erase an already-erased sector.

@@ -21,7 +21,7 @@ pub struct LsaWriter<'a> {
     pub(crate) log: &'a mut [u8],
 
     /// The offset of the flash bank from the start of the flash memory.
-    pub(crate) bank_offset: usize,
+    pub(crate) bank_start: usize,
 
     #[cfg(feature = "rp")]
     pub(crate) flash: Flash<'a, embassy_rp::peripherals::FLASH, Blocking, PHYSICAL_FLASH_SIZE>,
@@ -48,20 +48,20 @@ impl<'a> LsaWriter<'a> {
         #[allow(clippy::default_trait_access)]
         let peripherals = embassy_rp::init(Default::default());
         let flash = Flash::<_, Blocking, PHYSICAL_FLASH_SIZE>::new_blocking(peripherals.FLASH);
-        Self { log, bank_offset: 0, flash }
+        Self { log, bank_start: 0, flash }
     }
 
     /// Constructor.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn new(log: &'a mut [u8]) -> Self {
-        Self { log, bank_offset: 0 }
+        Self { log, bank_start: 0 }
     }
 
-    /// Set the `bank_offset` of a newly constructed `LsaWriter`.
+    /// Set the `bank_start` of a newly constructed `LsaWriter`.
     #[must_use]
-    pub fn with_bank(mut self, bank_offset: usize) -> Self {
-        self.bank_offset = bank_offset;
+    pub fn with_bank(mut self, bank_start: usize) -> Self {
+        self.bank_start = bank_start;
         self
     }
 

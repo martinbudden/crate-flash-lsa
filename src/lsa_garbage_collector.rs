@@ -19,7 +19,7 @@ impl<'a> LsaWriter<'a> {
 
         dst.erase_flash_log()?;
 
-        _ = self.perform_garbage_collection(dst.bank_offset, dst_bank_sector_count, current_generation)?;
+        _ = self.perform_garbage_collection(dst.bank_start, dst_bank_sector_count, current_generation)?;
 
         Ok(dst.log)
     }
@@ -30,14 +30,14 @@ impl LsaWriter<'_> {
     /// into a clean destination flash region.
     ///
     /// * `dirty_log`: The entire multi-sector input slice mapped from flash.
-    /// * `clean_bank_offset`: The start hardware flash address of the clean destination.
+    /// * `clean_bank_start`: The start hardware flash address of the clean destination.
     /// * `max_clean_sectors`: Total number of sectors allocated for the destination bank.
     ///
     /// # Errors
     /// Returns error if there is a parsing error.
     pub fn perform_garbage_collection(
         &mut self,
-        dst_bank_offset: usize,
+        dst_bank_start: usize,
         dst_bank_sector_count: usize,
         current_generation: u32,
     ) -> Result<usize, LsaError> {
@@ -51,9 +51,9 @@ impl LsaWriter<'_> {
         page_buffer[3..7].copy_from_slice(&current_generation.wrapping_add(1).to_be_bytes());
         page_buffer[7] = 0xFF; // filler
 
-        let mut dst_flash_offset = dst_bank_offset;
+        let mut dst_flash_offset = dst_bank_start;
 
-        let dst_max_offset = dst_bank_offset + dst_bank_sector_count * Self::SECTOR_SIZE;
+        let dst_max_offset = dst_bank_start + dst_bank_sector_count * Self::SECTOR_SIZE;
 
         // Step over the SENTINEL record in the old log, if there is one.
         let mut src_cursor = 0;
@@ -128,7 +128,7 @@ impl LsaWriter<'_> {
         }
 
         // Return the total physical flash space consumed by the new compacted log
-        let total_bytes_written = dst_flash_offset - dst_bank_offset;
+        let total_bytes_written = dst_flash_offset - dst_bank_start;
         Ok(total_bytes_written)
     }
 }
