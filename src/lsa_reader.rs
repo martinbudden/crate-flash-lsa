@@ -1,5 +1,17 @@
 use super::{Key, RecordHeader};
 
+// TODO: implement Live Record Iterator
+// It should:
+// Validate record headers.
+// Skip deleted records.
+// Skip the sentinel.
+// Stop at erased flash.
+// Return errors for malformed records.
+// Never index beyond the source buffer.
+//pub struct LiveRecordIterator<'a> {
+    // Source log and current cursor.
+//}
+
 /// Reader for Log Structured Array.
 /// LSA may contain a sentinel record, this contains the LSA generation and is used for garbage collection.
 /// The sentinel record is always marked as a live record and should be skipped over during all normal reads.
@@ -9,10 +21,10 @@ pub struct LsaReader<'a> {
 }
 
 impl<'a> LsaReader<'a> {
-    /// Size of sentinel record's key.
-    pub const SENTINEL_KEY_SIZE_U8: u8 = 1;
     /// Size of sentinel record's payload.
     pub const SENTINEL_PAYLOAD_SIZE: usize = 5;
+    /// Size of sentinel record's payload.
+    pub const SENTINEL_PAYLOAD_SIZE_U8: u8 = 5;
     /// Size of sentinel record.
     pub const SENTINEL_RECORD_SIZE: usize = 8;
 
@@ -109,7 +121,7 @@ impl LsaReader<'_> {
         Ok(None)
     }
 
-    /// Helper to parse the generation counter from the very first record if it matches the sentinel.
+    /// Helper to parse the generation counter from the first record if it matches the sentinel.
     #[must_use]
     pub fn read_sentinel_generation(bank_slice: &[u8]) -> Option<u32> {
         if bank_slice.len() < Self::SENTINEL_RECORD_SIZE {

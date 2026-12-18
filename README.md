@@ -6,6 +6,8 @@ It was originally written to store and retrieve configuration data on embedded s
 for any reasonably small datasets that don't change rapidly.
 It can be used to save data like API keys, configuration data, network credentials, or any other data that you want to save permanently.
 
+`flash-lsa` is designed to be a simple persistent configuration store, not a general-purpose embedded flash database.
+
 The library stores values as **Key Length Value** records in a **Log Structured Array**. That means:
 
 1. New records are appended to the end of the log.
