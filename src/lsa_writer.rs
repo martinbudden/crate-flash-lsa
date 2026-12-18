@@ -33,13 +33,17 @@ impl<'a> LsaWriter<'a> {
 
     /// A flash sector is the minimum erasable unit.
     pub const SECTOR_SIZE: usize = 4096;
+    /// A flash sector is the minimum erasable unit.
+    pub const SECTOR_SIZE_U32: u32 = 4096;
 
     /// Maximum size of a record's payload.
-    pub const MAX_PAYLOAD_SIZE: usize = 16511;
+    pub const MAX_PAYLOAD_SIZE: usize = VariableU14::MAX_2_BYTE_VALUE as usize;
 
     /// Constructor.
     #[cfg(feature = "rp")]
     pub fn new(log: &'a mut [u8]) -> Self {
+        // The log length must be a multiple of PAGE_SIZE
+        assert_eq!(log.len() % Self::PAGE_SIZE, 0);
         // Take ownership of the hardware peripherals block
         #[allow(clippy::default_trait_access)]
         let peripherals = embassy_rp::init(Default::default());
@@ -109,8 +113,7 @@ impl LsaWriter<'_> {
         // If we have found the record with the given key, then delete it by clearing its live bit.
         if let Some(cursor) = found_record_cursor {
             #[allow(clippy::cast_possible_truncation)]
-            let flash_offset = self.bank_offset + cursor;
-            self.clear_live_bit(flash_offset)?;
+            self.clear_live_bit(cursor)?;
             return Ok(found_record_cursor);
         }
         Ok(None)
@@ -172,8 +175,7 @@ impl LsaWriter<'_> {
         // Now we have written the new record, so we can safely delete the old one, if there was one.
         if let Some(found_key_cursor) = found_key_cursor {
             #[allow(clippy::cast_possible_truncation)]
-            let flash_offset = self.bank_offset + found_key_cursor;
-            self.clear_live_bit(flash_offset)?;
+            self.clear_live_bit(found_key_cursor)?;
             return Ok(Some(()));
         }
         Ok(None)
@@ -451,7 +453,7 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn clear_live_bit() {
+    fn test_clear_live_bit() {
         #[allow(clippy::large_stack_arrays)]
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
         let mut lsa_writer = LsaWriter::new(&mut flash);

@@ -185,6 +185,7 @@ pub enum LsaError {
     ReadPayloadLengthOutOfRange,
     WritePayloadLengthOutOfRange,
     PayloadTooLarge,
+    WritePastEndOfLog,
 
     FlashBankFull,
     FlashReadError,
