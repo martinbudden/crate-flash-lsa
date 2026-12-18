@@ -21,6 +21,7 @@ features = ["rp235xa"]
 no-default-features = true
 
 [features]
+# default set to std during development.
 default = ["std"]
 #default = ["rp2040"]
 

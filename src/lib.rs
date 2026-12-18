@@ -24,9 +24,13 @@ mod lsa_garbage_collector;
 mod lsa_key;
 mod lsa_reader;
 mod lsa_writer;
-mod lsa_writer_hardware_dependent;
+//mod lsa_writer_hardware_dependent;
+mod flash_storage;
+mod flash_storage_rp;
+mod flash_storage_std;
 mod variable_u14;
 
+pub use flash_storage::FlashStorage;
 pub use lsa_crc_dvb_s2::CrcDvbS2;
 pub use lsa_key::{Key, RecordHeader};
 pub use lsa_reader::{KlvRecord, LsaError, LsaReader};

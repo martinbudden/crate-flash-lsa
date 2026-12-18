@@ -1,4 +1,4 @@
-use super::{Key, LsaError, RecordHeader, VariableU14};
+use super::{FlashStorage, Key, LsaError, RecordHeader, VariableU14};
 
 #[cfg(feature = "rp")]
 use embassy_rp::flash::{Blocking, Flash};
@@ -45,7 +45,7 @@ impl<'a> LsaWriter<'a> {
     #[cfg(feature = "rp")]
     pub fn new(log: &'a mut [u8]) -> Self {
         // The log length must be a multiple of SECTOR_SIZE
-        assert_eq!(log.len() % Self::SECTOR, 0);
+        assert_eq!(log.len() % Self::SECTOR_SIZE, 0);
         // Take ownership of the hardware peripherals block
         #[allow(clippy::default_trait_access)]
         let peripherals = embassy_rp::init(Default::default());
@@ -258,7 +258,7 @@ impl LsaWriter<'_> {
             page_buffer[page_offset..page_offset + bytes_to_write].copy_from_slice(&remaining[..bytes_to_write]);
 
             #[allow(clippy::cast_possible_truncation)]
-            self.write_page_to_flash(flash_offset, &page_buffer)?;
+            self.write_page(flash_offset, &page_buffer)?;
 
             pos += bytes_to_write;
             remaining = &remaining[bytes_to_write..];

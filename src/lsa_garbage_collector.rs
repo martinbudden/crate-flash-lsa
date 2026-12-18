@@ -1,11 +1,11 @@
-use super::{Key, LsaError, LsaReader, LsaWriter, RecordHeader};
+use super::{FlashStorage, Key, LsaError, LsaReader, LsaWriter, RecordHeader};
 
 impl<'a> LsaWriter<'a> {
     /// # Errors
     pub fn erase_flash_log(&mut self) -> Result<(), LsaError> {
         let mut offset = 0;
         while offset < self.log.len() {
-            self.erase_flash_sector(offset)?;
+            self.erase_sector(offset)?;
             offset += Self::SECTOR_SIZE;
         }
         Ok(())
@@ -69,7 +69,7 @@ impl LsaWriter<'_> {
             if end > max_offset {
                 return Err(LsaError::FlashMemoryFull);
             }
-            dst.write_page_to_flash(*offset, buffer)?;
+            dst.write_page(*offset, buffer)?;
             *offset = end;
             Ok(())
         };
