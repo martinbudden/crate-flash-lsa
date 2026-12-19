@@ -8,6 +8,12 @@ pub trait FlashStorage {
     /// Erasable unit.
     const SECTOR_SIZE: usize;
 
+    /// Size if the flash, in bytes.
+    fn capacity(&self) -> usize;
+
+    /// Exposes memory mapped log.
+    fn log(&self) -> &[u8];
+
     /// Writes page to flash.
     /// # Errors
     fn write_page(&mut self, log_offset: usize, page_buffer: &[u8]) -> Result<(), Self::Error>;

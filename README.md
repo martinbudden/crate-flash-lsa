@@ -48,7 +48,8 @@ It is less appropriate as a general-purpose database.
 
 ### Flash characteristics
 
-`flash-lsa` requires the the underlying flash ROM supports successive 1-to-0 programming of the same flash memory location.
+`flash-lsa` requires the the underlying flash ROM supports successive 1-to-0 programming of the same flash memory location,
+and the flash ROM can be memory-mapped for reading.
 
 Microcontrollers that support this include:
 

@@ -1,10 +1,13 @@
 use super::{FlashStorage, Key, LsaError, LsaReader, LsaWriter, RecordHeader};
 
-impl<'a> LsaWriter<'a> {
+impl<F> LsaWriter<F>
+where
+    F: FlashStorage,
+{
     /// # Errors
     pub fn erase_flash_log(&mut self) -> Result<(), LsaError> {
         let mut offset = 0;
-        while offset < self.log.len() {
+        while offset < self.flash.log().len() {
             self.erase_sector(offset)?;
             offset += Self::SECTOR_SIZE;
         }
@@ -12,33 +15,36 @@ impl<'a> LsaWriter<'a> {
     }
 
     /// # Errors
-    pub fn collect_garbage_and_swap_banks(&mut self, dst: &'a mut LsaWriter<'a>) -> Result<&'a [u8], LsaError> {
-        let current_generation = LsaReader::read_sentinel_generation(self.log).unwrap_or(1);
+    pub fn collect_garbage_and_swap_banks(&mut self, dst: &mut LsaWriter<F>) -> Result<(), LsaError> {
+        let current_generation = LsaReader::read_sentinel_generation(self.flash.log()).unwrap_or(1);
 
         dst.erase_flash_log()?;
 
         _ = self.perform_garbage_collection(dst, current_generation)?;
-
-        Ok(dst.log)
+        Ok(())
     }
 }
 
-impl LsaWriter<'_> {
+impl<F> LsaWriter<F>
+where
+    F: FlashStorage,
+{
     /// Compacts an N-sector dirty log, writing live records sequentially into a clean destination flash region.
     ///
     /// # Errors
     /// Returns error if there is a parsing error.
     pub fn perform_garbage_collection(
         &mut self,
-        dst: &mut LsaWriter<'_>,
+        dst: &mut LsaWriter<F>,
         current_generation: u32,
     ) -> Result<usize, LsaError> {
         // Note, this code is still under development.
         // TODO: currently garbage collection copies all live records, should be changed not to copy duplicate keys.
         const ERASED_BYTE: u8 = 0xFF;
         const LIVE_BIT_MASK: u8 = 0x7F;
+        const PAGE_SIZE: usize = 256;
 
-        let mut page_buffer = [ERASED_BYTE; Self::PAGE_SIZE];
+        let mut page_buffer = [ERASED_BYTE; PAGE_SIZE];
 
         // Write the sentinel record.
         page_buffer[0..2].copy_from_slice(&Key::SENTINEL.to_be_bytes());
@@ -49,23 +55,23 @@ impl LsaWriter<'_> {
         let mut dst_flash_offset = dst.bank_start;
         let mut dst_cursor = LsaReader::SENTINEL_RECORD_SIZE;
 
-        let dst_max_offset = dst.bank_start.checked_add(dst.log.len()).ok_or(LsaError::FlashMemoryFull)?;
+        let dst_max_offset = dst.bank_start.checked_add(dst.flash.log().len()).ok_or(LsaError::FlashMemoryFull)?;
 
         // Skip the existing sentinel.
         let mut src_cursor = 0;
 
-        let (key, _k_size) = Key::decode(self.log, 0).map_err(|_| LsaError::InvalidRecordKey)?;
-        if self.log.len() >= LsaReader::SENTINEL_RECORD_SIZE && key == Key::SENTINEL {
+        let (key, _k_size) = Key::decode(self.flash.log(), 0).map_err(|_| LsaError::InvalidRecordKey)?;
+        if self.flash.log().len() >= LsaReader::SENTINEL_RECORD_SIZE && key == Key::SENTINEL {
             src_cursor += LsaReader::SENTINEL_RECORD_SIZE;
         }
 
         // Flush a complete destination page.
-        let flush_page = |dst: &mut LsaWriter<'_>,
+        let flush_page = |dst: &mut LsaWriter<F>,
                           offset: &mut usize,
-                          buffer: &[u8; LsaWriter::PAGE_SIZE],
+                          buffer: &[u8; PAGE_SIZE],
                           max_offset: usize|
          -> Result<(), LsaError> {
-            let end = offset.checked_add(Self::PAGE_SIZE).ok_or(LsaError::FlashMemoryFull)?;
+            let end = offset.checked_add(PAGE_SIZE).ok_or(LsaError::FlashMemoryFull)?;
             if end > max_offset {
                 return Err(LsaError::FlashMemoryFull);
             }
@@ -75,32 +81,32 @@ impl LsaWriter<'_> {
         };
 
         // Scan source records.
-        while src_cursor < self.log.len() {
+        while src_cursor < self.flash.log().len() {
             // An erased key marks the end of the log.
-            if self.log[src_cursor] == ERASED_BYTE {
+            if self.flash.log()[src_cursor] == ERASED_BYTE {
                 break;
             }
-            let (key, k_size) = Key::decode(self.log, src_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
+            let (key, k_size) = Key::decode(self.flash.log(), src_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
             let header_pos = src_cursor.checked_add(k_size).ok_or(LsaError::ReadPastEndOfLog)?;
-            if header_pos >= self.log.len() {
+            if header_pos >= self.flash.log().len() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
-            let l_size = RecordHeader::l_size(self.log[header_pos]);
+            let l_size = RecordHeader::l_size(self.flash.log()[header_pos]);
             let header_size = k_size + l_size;
             let header_end = src_cursor.checked_add(header_size).ok_or(LsaError::ReadPastEndOfLog)?;
-            if header_end > self.log.len() {
+            if header_end > self.flash.log().len() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
             let payload_size = if l_size == 1 {
-                self.log[header_pos] as usize
+                self.flash.log()[header_pos] as usize
             } else {
-                let bytes = [self.log[header_pos] & LIVE_BIT_MASK, self.log[header_pos + 1]];
+                let bytes = [self.flash.log()[header_pos] & LIVE_BIT_MASK, self.flash.log()[header_pos + 1]];
                 (u16::from_be_bytes(bytes) + 128) as usize
             };
 
             let record_size = header_size.checked_add(payload_size).ok_or(LsaError::ReadPastEndOfLog)?;
             let src_record_end = src_cursor.checked_add(record_size).ok_or(LsaError::ReadPastEndOfLog)?;
-            if src_record_end > self.log.len() {
+            if src_record_end > self.flash.log().len() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
 
@@ -116,7 +122,7 @@ impl LsaWriter<'_> {
                     let src_end = record_offset + copy_size;
                     let dst_end = dst_cursor + copy_size;
 
-                    page_buffer[dst_cursor..dst_end].copy_from_slice(&self.log[record_offset..src_end]);
+                    page_buffer[dst_cursor..dst_end].copy_from_slice(&self.flash.log()[record_offset..src_end]);
 
                     record_offset = src_end;
                     dst_cursor = dst_end;

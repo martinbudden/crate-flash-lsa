@@ -1,13 +1,37 @@
 #![cfg(feature = "std")]
-use super::{FlashStorage, LsaError, LsaWriter};
+use super::{FlashStorage, LsaError};
 
+#[allow(unused)]
 pub const STD_PAGE_SIZE: usize = 256;
+#[allow(unused)]
 pub const STD_SECTOR_SIZE: usize = 4096;
+#[allow(unused)]
+pub const PHYSICAL_FLASH_SIZE: usize = 0x2000;
 
-impl FlashStorage for LsaWriter<'_> {
+#[allow(unused)]
+pub struct StdFlash<'a> {
+    pub(crate) log: &'a mut [u8],
+}
+
+#[allow(unused)]
+impl<'a> StdFlash<'a> {
+    pub fn new(log: &'a mut [u8]) -> Self {
+        Self { log }
+    }
+}
+
+impl FlashStorage for StdFlash<'_> {
     type Error = LsaError;
     const PAGE_SIZE: usize = STD_PAGE_SIZE;
     const SECTOR_SIZE: usize = STD_SECTOR_SIZE;
+
+    fn log(&self) -> &[u8] {
+        self.log
+    }
+
+    fn capacity(&self) -> usize {
+        PHYSICAL_FLASH_SIZE
+    }
 
     /// # Errors
     /// Returns an error if the page is unaligned, incorrectly sized,

@@ -1,15 +1,51 @@
 #![cfg(feature = "rp")]
-use super::{FlashStorage, LsaError, LsaWriter};
+use super::{FlashStorage, LsaError};
+
+use embassy_rp::{
+    flash::{Blocking, Flash},
+    peripherals::FLASH,
+};
 
 #[allow(unused)]
-pub const STD_PAGE_SIZE: usize = 256;
+pub const RP_PAGE_SIZE: usize = 256;
 #[allow(unused)]
-pub const STD_SECTOR_SIZE: usize = 4096;
+pub const RP_SECTOR_SIZE: usize = 4096;
+#[allow(unused)]
+pub const RP_SECTOR_SIZE_U32: u32 = 4096;
+#[cfg(feature = "rp")]
+const PHYSICAL_FLASH_SIZE: usize = 0x20_0000;
 
-impl FlashStorage for LsaWriter<'_> {
+#[allow(unused)]
+pub struct RpFlash<'a> {
+    pub(crate) log: &'a mut [u8],
+    /// The offset of the flash bank from the start of the flash memory.
+    flash: Flash<'a, FLASH, Blocking, PHYSICAL_FLASH_SIZE>,
+}
+
+#[allow(unused)]
+impl<'a> RpFlash<'a> {
+    pub fn new(log: &'a mut [u8]) -> Self {
+        // Take ownership of the hardware peripherals block
+        #[allow(clippy::default_trait_access)]
+        let peripherals = embassy_rp::init(Default::default());
+        let flash = Flash::<_, Blocking, PHYSICAL_FLASH_SIZE>::new_blocking(peripherals.FLASH);
+        Self { log, flash }
+    }
+}
+
+impl FlashStorage for RpFlash<'_> {
     type Error = LsaError;
-    const PAGE_SIZE: usize = STD_PAGE_SIZE;
-    const SECTOR_SIZE: usize = STD_SECTOR_SIZE;
+    const PAGE_SIZE: usize = RP_PAGE_SIZE;
+    const SECTOR_SIZE: usize = RP_SECTOR_SIZE;
+
+    fn log(&self) -> &[u8] {
+        self.log
+    }
+
+    fn capacity(&self) -> usize {
+        PHYSICAL_FLASH_SIZE
+    }
+
     /// # Errors
     fn write_page(&mut self, log_offset: usize, page_buffer: &[u8]) -> Result<(), LsaError> {
         if !log_offset.is_multiple_of(Self::PAGE_SIZE) {
@@ -73,7 +109,7 @@ impl FlashStorage for LsaWriter<'_> {
         if sector_buffer.iter().all(|&byte| byte == BYTE_ERASED) {
             return Ok(());
         }
-        let sector_end = sector_start.checked_add(Self::SECTOR_SIZE_U32).ok_or(LsaError::FlashOutOfBounds)?;
+        let sector_end = sector_start.checked_add(RP_SECTOR_SIZE_U32).ok_or(LsaError::FlashOutOfBounds)?;
         self.flash.blocking_erase(sector_start, sector_end).map_err(|_| LsaError::FlashEraseError)?;
 
         Ok(())
