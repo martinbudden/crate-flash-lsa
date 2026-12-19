@@ -71,9 +71,9 @@ impl VariableU14 {
 
     /// Encodes a payload length into a fixed-size array on the stack.
     /// Returns a tuple containing the stack array and the number of valid bytes written (1 or 2).
-    /// Supported range: 0 to 32,895 bytes.
+    /// Supported range: 0 to 16,447 bytes.
     /// # Errors
-    /// Returns `VariableU14Error::ValueTooLarge` if the value to be encoded is > 0x407F.
+    /// Returns `VariableU14Error::ValueTooLarge` if the value to be encoded is > 0x403F.
     #[inline]
     pub fn encode(value: u16) -> Result<([u8; 2], usize), VariableU14Error> {
         const MASK: u16 = !VariableU14::RESERVED_FLAG_U16;

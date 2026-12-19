@@ -102,7 +102,7 @@ impl RecordHeader {
     #[inline]
     #[must_use]
     pub const fn l_size(l1: u8) -> usize {
-        VariableU14::encoded_size_u8(l1)
+        VariableU14::encoded_size_u8(l1 & VariableU14::UNRESERVED_MASK_U8)
     }
 
     /// Returns the number of bytes required to store the crc length (0 if no crc, otherwise 1).
@@ -124,11 +124,12 @@ impl RecordHeader {
             return Err(LsaError::ReadPastEndOfLog);
         }
 
+        // Stop early if we hit erased flash at the end of the log
         if log[cursor] == Key::ERASED_FLASH_BYTE && log[cursor + 1] == Key::ERASED_FLASH_BYTE {
             return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_size: 0, k_size: 2, l_size: 1, c_size: 0 });
         }
+
         let (key, k_size) = RecordHeader::key_decode(log, cursor).map_err(|_| LsaError::InvalidRecordKey)?;
-        // Stop early if we hit unwritten padding at the end of the log
         if !Key::is_valid(key & Key::ID_MASK) {
             return Err(LsaError::InvalidKey);
         }

@@ -51,7 +51,7 @@ where
         // We set the generation after the the old log has been copied successfully.
         page_buffer[0..2].copy_from_slice(&Key::SENTINEL.to_be_bytes());
         // Set the reserved bit of the pay
-        page_buffer[2] = LsaReader::SENTINEL_PAYLOAD_SIZE_U8 | LsaReader::USE_CRC;
+        page_buffer[2] = (LsaReader::SENTINEL_PAYLOAD_SIZE_U8 + 1) | LsaReader::USE_CRC;
         page_buffer[3..8].fill(ERASED_BYTE);
 
         let mut dst_flash_offset = dst.bank_start;
