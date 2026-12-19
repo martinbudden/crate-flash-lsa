@@ -1,4 +1,4 @@
-use super::{Key, RecordHeader};
+use super::{CrcDvbS2, Key, RecordHeader, VariableU14};
 
 // TODO: implement Live Record Iterator
 // It should:
@@ -21,12 +21,14 @@ pub struct LsaReader<'a> {
 }
 
 impl<'a> LsaReader<'a> {
-    /// Size of sentinel record's payload.
+    /// Size of sentinel record's payload, CRC plus 4 bytes actual payload.
     pub const SENTINEL_PAYLOAD_SIZE: usize = 5;
-    /// Size of sentinel record's payload.
+    /// Size of sentinel record's payload, CRC plus 4 bytes actual payload.
     pub const SENTINEL_PAYLOAD_SIZE_U8: u8 = 5;
     /// Size of sentinel record.
     pub const SENTINEL_RECORD_SIZE: usize = 8;
+    /// Flag to specify record uses CRC checking.
+    pub const USE_CRC: u8 = VariableU14::RESERVED_FLAG_U8;
 
     /// Constructor.
     #[must_use]
@@ -57,13 +59,30 @@ impl LsaReader<'_> {
                 return Ok(None);
             }
 
-            let payload_start = cursor.checked_add(hdr.k_size + hdr.l_size).ok_or(LsaError::OffsetOverflow)?;
+            let payload_start = cursor
+                .checked_add(hdr.k_size)
+                .and_then(|v| v.checked_add(hdr.l_size))
+                .and_then(|v| v.checked_add(hdr.c_size))
+                .ok_or(LsaError::OffsetOverflow)?;
+
             let payload_end = payload_start.checked_add(hdr.payload_size).ok_or(LsaError::OffsetOverflow)?;
             if payload_end > self.log.len() {
                 return Err(LsaError::TruncatedPayload);
             }
             if hdr.key_is_live() && hdr.key != Key::SENTINEL {
-                let record = KlvRecord { key: hdr.key & Key::ID_MASK, value: &self.log[payload_start..payload_end] };
+                let payload_range = if hdr.c_size == 0 {
+                    payload_start..payload_end
+                } else {
+                    // We have a CRC, so check it.
+                    let received_crc = self.log[payload_start];
+                    let payload_start = payload_start + 1;
+                    let calculated_crc = CrcDvbS2::calculate(&self.log[payload_start..payload_end]);
+                    if received_crc != calculated_crc {
+                        return Err(LsaError::CrcCheckFailed);
+                    }
+                    payload_start..payload_end
+                };
+                let record = KlvRecord { key: hdr.key & Key::ID_MASK, value: &self.log[payload_range] };
                 return Ok(Some((record, payload_end)));
             }
             cursor = payload_end;
@@ -134,14 +153,17 @@ impl LsaReader<'_> {
         // The first two bytes are the key.
         let key = u16::from_be_bytes([bank_slice[0], bank_slice[1]]);
         // The next byte is the length, which is always 5 for a sentinel record.
-        let payload_size = bank_slice[2] as usize;
+        let payload_size = (bank_slice[2] & !Self::USE_CRC) as usize;
 
-        // Is it our live sentinel key and does it contain a 5-byte payload?
+        // Is it our sentinel key live and does it contain a 4-byte payload with the correct CRC?
         if key == Key::SENTINEL && payload_size == Self::SENTINEL_PAYLOAD_SIZE {
             // The next 4 bytes are the generation.
             // The final byte is filler, so the sentinel record is 8 bytes long.
-            let generation = u32::from_be_bytes([bank_slice[3], bank_slice[4], bank_slice[5], bank_slice[6]]);
-            return Some(generation);
+            let crc = CrcDvbS2::calculate(&bank_slice[4..8]);
+            if crc == bank_slice[3] {
+                let generation = u32::from_be_bytes([bank_slice[4], bank_slice[5], bank_slice[6], bank_slice[7]]);
+                return Some(generation);
+            }
         }
         None
     }
@@ -185,12 +207,13 @@ pub struct KlvRecord<'a> {
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LsaError {
+    OffsetOverflow,
     InvalidKey,
     TruncatedHeader,
     TruncatedPayload,
     InvalidRecordKey,
     InvalidRecordLength,
-    OffsetOverflow,
+    CrcCheckFailed,
     /// log ended abruptly inside a Key or Length field.
     CorruptedHeader,
     /// The Length field claims more data exists than is left in flash.
@@ -236,7 +259,7 @@ mod tests {
 
     /// Test Helper: Directly packs a KLV record into our 4096-byte emulated flash array.
     /// Returns the updated write cursor position.
-    fn pack_record(flash: &mut [u8; 4096], cursor: usize, key: u16, payload: &[u8]) -> usize {
+    fn pack_record_crc(flash: &mut [u8; 4096], cursor: usize, key: u16, payload: &[u8], crc:bool) -> usize {
         let mut idx = cursor;
 
         // Write Key Header
@@ -256,10 +279,15 @@ mod tests {
         let Ok((len_bytes, l_size)) = VariableU14::encode(payload.len() as u16) else {
             return 0;
         };
-        flash[idx] = len_bytes[0];
+        flash[idx] = if crc {len_bytes[0]| VariableU14::RESERVED_FLAG_U8} else {len_bytes[0]};
         idx += 1;
         if l_size == 2 {
             flash[idx] = len_bytes[1];
+            idx += 1;
+        }
+        if crc {
+            let crc = CrcDvbS2::calculate(payload);
+            flash[idx] = crc;
             idx += 1;
         }
 
@@ -268,6 +296,14 @@ mod tests {
         idx += payload.len();
 
         idx // Return next available slot address
+    }
+
+    fn pack_record(flash: &mut [u8; 4096], cursor: usize, key: u16, payload: &[u8]) -> usize {
+        pack_record_crc(flash, cursor, key, payload,false)
+    }
+
+    fn pack_record_with_crc(flash: &mut [u8; 4096], cursor: usize, key: u16, payload: &[u8]) -> usize {
+        pack_record_crc(flash, cursor, key, payload,true)
     }
 
     #[test]
@@ -289,6 +325,27 @@ mod tests {
         let cursor = pack_record(&mut flash, 0, 0x0002 | Key::LIVE_BIT_MASK, &payload);
         assert_eq!([0x82, 0x40, 0x40, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[0..8]);
         assert_eq!(131, cursor);
+    }
+
+    #[test]
+    fn test_pack_record_with_crc() {
+        let mut flash = [0xFFu8; 4096];
+        let payload = b"ABCDE";
+
+        let cursor = 0;
+        let cursor = pack_record_with_crc(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, payload);
+        assert_eq!([0x81, 0x85, 0xCC, b'A', b'B', b'C', b'D', b'E'], flash[0..8]);
+        assert_eq!(8, cursor);
+
+        let payload = [0xAA; 16];
+        let cursor = pack_record_with_crc(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, &payload);
+        assert_eq!([0x82, 0x90, 0x9F, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[8..17]);
+        assert_eq!(27, cursor);
+
+        let payload = [0xAA; 128];
+        let cursor = pack_record_with_crc(&mut flash, 0, 0x0002 | Key::LIVE_BIT_MASK, &payload);
+        assert_eq!([0x82, 0xC0, 0x40, 0x44, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[0..9]);
+        assert_eq!(132, cursor);
     }
 
     // =========================================================================
@@ -550,13 +607,13 @@ mod tests {
     fn test_generation() {
         let mut flash = [0xFFu8; 4096];
 
-        flash[..8].copy_from_slice(&[0xFF, 0xFE, 0x05, 0x01, 0x02, 0x03, 0x04, 0xDE]);
+        flash[..8].copy_from_slice(&[0xFF, 0xFE, 0x85, 0x75, 0x01, 0x02, 0x03, 0x04]);
         let result = LsaReader::read_record_by_walking_log(&flash, Key::SENTINEL & Key::ID_MASK);
 
         // not allowed to read sentinel record.
         assert!(result.is_err());
 
-        assert_eq!([0xFF, 0xFE, 0x05, 0x01, 0x02, 0x03, 0x04, 0xDE], flash[0..8]);
+        assert_eq!([0xFF, 0xFE, 0x85, 0x75, 0x01, 0x02, 0x03, 0x04], flash[0..8]);
 
         let option = LsaReader::read_sentinel_generation(&flash);
         assert!(option.is_some());

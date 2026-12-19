@@ -42,21 +42,6 @@ impl Key {
     pub fn is_live(key: u16) -> bool {
         key & Self::LIVE_BIT_MASK != 0
     }
-
-    /// The number of bytes required to store the key.
-    #[inline]
-    #[must_use]
-    pub fn key_size_unchecked(key: u16) -> usize {
-        const MASK: u16 = !VariableU14::RESERVED_FLAG_U16;
-        VariableU14::encoded_size_unchecked((key & MASK) as usize)
-    }
-    /// # Errors
-    #[inline]
-    pub fn decode(log: &[u8], cursor: usize) -> Result<(u16, usize), LsaError> {
-        let end = cursor.checked_add(2).ok_or(LsaError::OffsetOverflow)?;
-        let key_bytes = log.get(cursor..end).ok_or(LsaError::ReadPastEndOfLog)?;
-        VariableU14::decode(key_bytes).map_err(|_| LsaError::InvalidRecordKey)
-    }
 }
 
 /// Record header.
@@ -70,6 +55,8 @@ pub struct RecordHeader {
     pub k_size: usize,
     /// Size of length field.
     pub l_size: usize,
+    /// Size of crc field (0 if no crc).
+    pub c_size: usize,
 }
 
 impl RecordHeader {
@@ -90,16 +77,39 @@ impl RecordHeader {
     /// Returns the number of bytes required to store the record key.
     #[inline]
     #[must_use]
-    pub const fn k_size(_k1: u8) -> usize {
-        //VariableU14::encoded_size_u8(k1)
-        2
+    pub const fn k_size(k1: u8) -> usize {
+        VariableU14::encoded_size_u8(k1)
     }
 
+    /// The number of bytes required to store the key.
+    #[inline]
+    #[must_use]
+    pub fn key_size_unchecked(key: u16) -> usize {
+        const MASK: u16 = !VariableU14::RESERVED_FLAG_U16;
+        VariableU14::encoded_size_unchecked((key & MASK) as usize)
+    }
+
+    /// # Errors
+    #[inline]
+    pub fn key_decode(log: &[u8], cursor: usize) -> Result<(u16, usize), LsaError> {
+        let end = cursor.checked_add(2).ok_or(LsaError::OffsetOverflow)?;
+        let key_bytes = log.get(cursor..end).ok_or(LsaError::ReadPastEndOfLog)?;
+        VariableU14::decode(key_bytes).map_err(|_| LsaError::InvalidRecordKey)
+    }
+
+    /// # Errors
     /// Returns the number of bytes required to store the record length.
     #[inline]
     #[must_use]
     pub const fn l_size(l1: u8) -> usize {
         VariableU14::encoded_size_u8(l1)
+    }
+
+    /// Returns the number of bytes required to store the crc length (0 if no crc, otherwise 1).
+    #[inline]
+    #[must_use]
+    pub const fn c_size(l1: u16) -> usize {
+        if l1 & VariableU14::RESERVED_FLAG_U16 == 0 { 0 } else { 1 }
     }
 
     /// Returns the record header at the cursor position.
@@ -115,18 +125,18 @@ impl RecordHeader {
         }
 
         if log[cursor] == Key::ERASED_FLASH_BYTE && log[cursor + 1] == Key::ERASED_FLASH_BYTE {
-            return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_size: 0, k_size: 2, l_size: 1 });
+            return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_size: 0, k_size: 2, l_size: 1, c_size: 0 });
         }
-        let (key, k_size) = Key::decode(log, cursor).map_err(|_| LsaError::InvalidRecordKey)?;
+        let (key, k_size) = RecordHeader::key_decode(log, cursor).map_err(|_| LsaError::InvalidRecordKey)?;
         // Stop early if we hit unwritten padding at the end of the log
         if !Key::is_valid(key & Key::ID_MASK) {
             return Err(LsaError::InvalidKey);
         }
-        // Determine size of length field.
         let key_end = cursor.checked_add(k_size).ok_or(LsaError::OffsetOverflow)?;
         if key_end >= log.len() {
             return Err(LsaError::ReadPastEndOfLog);
         }
+        // Determine size of length field.
         let l_size = Self::l_size(log[cursor + k_size]);
 
         let header_end = key_end.checked_add(l_size).ok_or(LsaError::OffsetOverflow)?;
@@ -135,14 +145,18 @@ impl RecordHeader {
         }
 
         // Decode length.
-        let (payload_size, decoded_len) =
+        let (payload_size, payload_len_size) =
             VariableU14::decode(&log[key_end..header_end]).map_err(|_| LsaError::ReadPayloadLengthOutOfRange)?;
-
-        if decoded_len != l_size {
+        if payload_len_size != l_size {
             return Err(LsaError::CorruptedHeader);
         }
+        let c_size = Self::c_size(payload_size);
+        // Clear the reserved bit.
+        let payload_size = payload_size & VariableU14::UNRESERVED_MASK_U16;
 
-        Ok(Self { key, payload_size: payload_size as usize, k_size, l_size })
+        let payload_size = usize::from(payload_size) - c_size;
+
+        Ok(Self { key, payload_size, k_size, l_size, c_size })
     }
 }
 

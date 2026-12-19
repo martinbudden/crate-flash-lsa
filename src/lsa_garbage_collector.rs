@@ -1,4 +1,4 @@
-use super::{FlashStorage, Key, LsaError, LsaReader, LsaWriter, RecordHeader};
+use super::{CrcDvbS2, FlashStorage, Key, LsaError, LsaReader, LsaWriter, RecordHeader};
 
 impl<F> LsaWriter<F>
 where
@@ -46,11 +46,13 @@ where
 
         let mut page_buffer = [ERASED_BYTE; PAGE_SIZE];
 
-        // Write the sentinel record.
+        // Write the sentinel record with the payload set to all 0xFF.
+        // This will fail the CRC check and so won't register as a valid sentinel.
+        // We set the generation after the the old log has been copied successfully.
         page_buffer[0..2].copy_from_slice(&Key::SENTINEL.to_be_bytes());
-        page_buffer[2] = LsaReader::SENTINEL_PAYLOAD_SIZE_U8;
-        page_buffer[3..7].copy_from_slice(&current_generation.wrapping_add(1).to_be_bytes());
-        page_buffer[7] = ERASED_BYTE;
+        // Set the reserved bit of the pay
+        page_buffer[2] = LsaReader::SENTINEL_PAYLOAD_SIZE_U8 | LsaReader::USE_CRC;
+        page_buffer[3..8].fill(ERASED_BYTE);
 
         let mut dst_flash_offset = dst.bank_start;
         let mut dst_cursor = LsaReader::SENTINEL_RECORD_SIZE;
@@ -60,7 +62,7 @@ where
         // Skip the existing sentinel.
         let mut src_cursor = 0;
 
-        let (key, _k_size) = Key::decode(self.flash.log(), 0).map_err(|_| LsaError::InvalidRecordKey)?;
+        let (key, _k_size) = RecordHeader::key_decode(self.flash.log(), 0).map_err(|_| LsaError::InvalidRecordKey)?;
         if self.flash.log().len() >= LsaReader::SENTINEL_RECORD_SIZE && key == Key::SENTINEL {
             src_cursor += LsaReader::SENTINEL_RECORD_SIZE;
         }
@@ -86,7 +88,8 @@ where
             if self.flash.log()[src_cursor] == ERASED_BYTE {
                 break;
             }
-            let (key, k_size) = Key::decode(self.flash.log(), src_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
+            let (key, k_size) =
+                RecordHeader::key_decode(self.flash.log(), src_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
             let header_pos = src_cursor.checked_add(k_size).ok_or(LsaError::ReadPastEndOfLog)?;
             if header_pos >= self.flash.log().len() {
                 return Err(LsaError::ReadPastEndOfLog);
@@ -144,6 +147,15 @@ where
         if dst_cursor > 0 {
             flush_page(dst, &mut dst_flash_offset, &page_buffer, dst_max_offset)?;
         }
+
+        // Now the copy is complete, we can write the new generation and its CRC to the sentinel record.
+        // So the destination bank will be recognized
+        let new_generation_bytes = current_generation.wrapping_add(1).to_be_bytes();
+        let crc = CrcDvbS2::calculate(&new_generation_bytes);
+        page_buffer[..256].copy_from_slice(&self.flash.log()[..256]);
+        page_buffer[3] = crc;
+        page_buffer[4..8].copy_from_slice(&new_generation_bytes);
+        dst.write_page(0, &page_buffer)?;
 
         Ok(dst_flash_offset - dst.bank_start)
     }

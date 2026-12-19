@@ -22,7 +22,10 @@ impl VariableU15 {
     pub const CONTINUATION_FLAG_U16: u16 = 0x8000;
     /// Continuation flag indicating value is stored in 2 bytes.
     pub const CONTINUATION_FLAG_U8: u8 = 0x80;
-    const PAYLOAD_MASK_U8: u8 = 0x7F;
+    /// Unreserved mask for clearing the reserved bit.
+    pub const UNRESERVED_MASK_U8: u8 = 0x3F;
+    /// Unreserved mask for clearing the reserved bit.
+    pub const UNRESERVED_MASK_U16: u16 = 0x3FFF;
     const OFFSET: u16 = Self::MAX_1_BYTE_VALUE + 1;
 }
 
@@ -90,7 +93,7 @@ impl VariableU15 {
                 return Err(VariableU15Error::SliceTooSmall);
             }
             // Construct a 2-byte array from our input value stripping out the continuation flag.
-            let ret = u16::from_be_bytes([first & Self::PAYLOAD_MASK_U8, value[1]]) + Self::OFFSET;
+            let ret = u16::from_be_bytes([first & Self::UNRESERVED_MASK_U8, value[1]]) + Self::OFFSET;
             if ret <= Self::MAX_2_BYTE_VALUE { Ok((ret, 2)) } else { Err(VariableU15Error::OutOfRange) }
         }
     }
@@ -103,7 +106,7 @@ impl VariableU15 {
         if bytes[0] & Self::CONTINUATION_FLAG_U8 == 0 {
             return Err(VariableU15Error::OutOfRange);
         }
-        let decoded = u16::from_be_bytes([bytes[0] & Self::PAYLOAD_MASK_U8, bytes[1]]) + Self::OFFSET;
+        let decoded = u16::from_be_bytes([bytes[0] & Self::UNRESERVED_MASK_U8, bytes[1]]) + Self::OFFSET;
         if decoded <= Self::MAX_2_BYTE_VALUE { Ok(decoded) } else { Err(VariableU15Error::OutOfRange) }
     }
 }

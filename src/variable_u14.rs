@@ -26,8 +26,10 @@ impl VariableU14 {
     const CONTINUATION_FLAG_U16: u16 = 0x4000;
     /// Continuation flag indicating value is stored in 2 bytes.
     const CONTINUATION_FLAG_U8: u8 = 0x40;
-    /// Payload mask preserves the reserved bit.
-    const PAYLOAD_MASK_U8: u8 = 0x3F;
+    /// Unreserved mask for clearing the reserved bit.
+    pub const UNRESERVED_MASK_U8: u8 = 0x3F;
+    /// Unreserved mask for clearing the reserved bit.
+    pub const UNRESERVED_MASK_U16: u16 = 0x3FFF;
     const OFFSET: u16 = Self::MAX_1_BYTE_VALUE_U16 + 1;
     /// Bit 7 of the first byte is reserved.
     pub const RESERVED_FLAG_U8: u8 = 0x80;
@@ -98,7 +100,7 @@ impl VariableU14 {
     pub fn decode(value: &[u8]) -> Result<(u16, usize), VariableU14Error> {
         let first = *value.first().ok_or(VariableU14Error::EmptySlice)?;
         if first & Self::CONTINUATION_FLAG_U8 == 0 {
-            let decoded = u16::from(first & Self::PAYLOAD_MASK_U8);
+            let decoded = u16::from(first & Self::UNRESERVED_MASK_U8);
             let flag = (first & Self::RESERVED_FLAG_U8) != 0;
             let decoded_with_flag = if flag { decoded | Self::RESERVED_FLAG_U16 } else { decoded };
             return Ok((decoded_with_flag, 1));
@@ -106,7 +108,7 @@ impl VariableU14 {
         if value.len() < 2 {
             return Err(VariableU14Error::SliceTooSmall);
         }
-        let decoded = u16::from_be_bytes([first & Self::PAYLOAD_MASK_U8, value[1]]) + Self::OFFSET;
+        let decoded = u16::from_be_bytes([first & Self::UNRESERVED_MASK_U8, value[1]]) + Self::OFFSET;
         let flag = (first & Self::RESERVED_FLAG_U8) != 0;
         let decoded_with_flag = if flag { decoded | Self::RESERVED_FLAG_U16 } else { decoded };
         if decoded <= Self::MAX_2_BYTE_VALUE { Ok((decoded_with_flag, 2)) } else { Err(VariableU14Error::OutOfRange) }
@@ -120,7 +122,7 @@ impl VariableU14 {
         if bytes[0] & Self::CONTINUATION_FLAG_U8 == 0 {
             return Err(VariableU14Error::OutOfRange);
         }
-        let decoded = u16::from_be_bytes([bytes[0] & Self::PAYLOAD_MASK_U8, bytes[1]]) + Self::OFFSET;
+        let decoded = u16::from_be_bytes([bytes[0] & Self::UNRESERVED_MASK_U8, bytes[1]]) + Self::OFFSET;
         let flag = (bytes[0] & Self::RESERVED_FLAG_U8) != 0;
         let decoded_with_flag = if flag { decoded | Self::RESERVED_FLAG_U16 } else { decoded };
         if decoded <= Self::MAX_2_BYTE_VALUE { Ok(decoded_with_flag) } else { Err(VariableU14Error::OutOfRange) }

@@ -1,3 +1,5 @@
+use crate::CrcDvbS2;
+
 use super::{FlashStorage, Key, LsaError, RecordHeader, VariableU14};
 
 /// Writer for Log Structured Array.
@@ -79,14 +81,14 @@ where
             return Err(LsaError::InvalidKey);
         }
         let key = key | Key::LIVE_BIT_MASK;
-        let k_size = Key::key_size_unchecked(key);
+        let k_size = RecordHeader::key_size_unchecked(key);
 
         // Walk the flash looking for all live records with the given key.
         let mut read_cursor = 0;
         let mut first_deleted_cursor: Option<usize> = None;
         while read_cursor + k_size <= self.flash.log().len() {
             let (hdr_key, _k_size) =
-                Key::decode(self.flash.log(), read_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
+                RecordHeader::key_decode(self.flash.log(), read_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
             // Stop early if we hit unwritten padding at the end of the log
             if hdr_key == Key::ERASED_FLASH_WORD {
                 break;
@@ -113,6 +115,18 @@ where
         Ok(first_deleted_cursor)
     }
 
+    /// Write a record with no CRC.
+    /// # Errors
+    pub fn write_record_no_crc(&mut self, key: u16, data: &[u8]) -> Result<Option<()>, LsaError> {
+        self.write_record(key, data, false)
+    }
+
+    /// Write a record with a CRC.
+    /// # Errors
+    pub fn write_record_with_crc(&mut self, key: u16, data: &[u8]) -> Result<Option<()>, LsaError> {
+        self.write_record(key, data, true)
+    }
+
     /// Writes a record by writing to flash in sequential, 256-byte chunks.
     /// First if tries to find a record with the given key in the log.
     /// If this record is the same as the new record, then nothing is written.
@@ -121,7 +135,7 @@ where
     /// Returns `Ok(Some(()))` if there was an existing record, `Ok(None)` if there was no previously existing record.
     /// # Errors
     /// Returns error if there is an invalid key.
-    pub fn write_record(&mut self, key: u16, data: &[u8]) -> Result<Option<()>, LsaError> {
+    pub fn write_record(&mut self, key: u16, data: &[u8], with_crc: bool) -> Result<Option<()>, LsaError> {
         if !Key::is_valid(key) {
             return Err(LsaError::InvalidKey);
         }
@@ -143,8 +157,13 @@ where
             if hdr.key == key_live {
                 // Check if the found record is the same as the one we want to write.
                 // If it is, then we don't need to write it.
-                let found_payload_offset = cursor + hdr.k_size + hdr.l_size;
-                let found_payload_end = found_payload_offset + hdr.payload_size;
+                let found_payload_offset = cursor
+                    .checked_add(hdr.k_size)
+                    .and_then(|v| v.checked_add(hdr.l_size))
+                    .ok_or(LsaError::OffsetOverflow)?;
+
+                let found_payload_end =
+                    found_payload_offset.checked_add(hdr.payload_size).ok_or(LsaError::OffsetOverflow)?;
 
                 if hdr.payload_size == data.len() && data == &self.flash.log()[found_payload_offset..found_payload_end]
                 {
@@ -177,13 +196,14 @@ where
         // Cursor now points to unwritten flash at the end of the log.
         log::info!("append_offset {cursor}");
 
-        let record_size = Key::key_size_unchecked(key) + VariableU14::encoded_size_unchecked(data.len()) + data.len();
+        let record_size =
+            RecordHeader::key_size_unchecked(key) + VariableU14::encoded_size_unchecked(data.len()) + data.len();
         if cursor + record_size > self.flash.log().len() {
             return Err(LsaError::FlashBankFull);
         }
 
         // Write the new record.
-        self.flash_write_klv(cursor, key_live, data)?;
+        self.flash_write_klv(cursor, key_live, data, with_crc)?;
 
         // Now we have written the new record, so we can safely delete the old one, if there was one.
         if let Some(found_key_cursor) = found_key_cursor {
@@ -203,25 +223,33 @@ where
     }
 
     /// # Errors
-    fn flash_write_klv(&mut self, offset: usize, key: u16, data: &[u8]) -> Result<(), LsaError> {
+    fn flash_write_klv(&mut self, offset: usize, key: u16, data: &[u8], with_crc: bool) -> Result<(), LsaError> {
         let (key_bytes, k_size) = VariableU14::encode(key).map_err(|_| LsaError::WritePayloadLengthOutOfRange)?;
         if k_size == 1 {
             self.flash_write(offset, &[key_bytes[0]])?;
         } else {
             self.flash_write(offset, &[key_bytes[0], key_bytes[1]])?;
         }
-        let offset = offset + k_size;
+        let mut offset = offset + k_size;
 
         #[allow(clippy::cast_possible_truncation)]
-        let (len_bytes, l_size) =
+        let (mut len_bytes, l_size) =
             VariableU14::encode(data.len() as u16).map_err(|_| LsaError::WritePayloadLengthOutOfRange)?;
 
+        if with_crc {
+            len_bytes[0] |= VariableU14::RESERVED_FLAG_U8;
+        }
         if l_size == 1 {
             self.flash_write(offset, &[len_bytes[0]])?;
         } else {
             self.flash_write(offset, &[len_bytes[0], len_bytes[1]])?;
         }
-        let offset = offset + l_size;
+        offset += l_size;
+        if with_crc {
+            let crc = CrcDvbS2::calculate(data);
+            self.flash_write(offset, &[crc])?;
+            offset += 1;
+        }
         self.flash_write(offset, data)
     }
 
@@ -529,7 +557,7 @@ mod tests {
             assert_eq!(hdr.k_size, 2);
             assert_eq!(hdr.l_size, 1);
         }
-        let result = lsa_writer.write_record(key, data);
+        let result = lsa_writer.write_record_no_crc(key, data);
 
         assert_eq!(result, Ok(None));
         assert_eq!([0x81, 0x05, b'h', b'e', b'l', b'l', b'o'], log[0..7]);
@@ -548,7 +576,7 @@ mod tests {
         let flash = StdFlash::new(&mut log);
         let mut lsa_writer = LsaWriter::new(flash);
 
-        let result = lsa_writer.write_record(0x0001, data);
+        let result = lsa_writer.write_record_no_crc(0x0001, data);
 
         assert_eq!(result, Ok(None));
         assert_eq!(log[0..3], [0x81, 0x40, 0xEC]);
@@ -576,11 +604,11 @@ mod tests {
 
         let key = 0x000A;
         assert!(Key::is_valid(key));
-        let result = lsa_writer.write_record(key, b"version_1");
+        let result = lsa_writer.write_record_no_crc(key, b"version_1");
         assert_eq!(lsa_writer.flash.log()[0..7], [0x8A, 0x09, b'v', b'e', b'r', b's', b'i']);
         assert_eq!(result, Ok(None));
 
-        let _result = lsa_writer.write_record(key, b"2_version_updated");
+        let _result = lsa_writer.write_record_no_crc(key, b"2_version_updated");
         // Check the first record: The top bit must be flipped from 1 to 0 (0x8A -> 0x0A)
         assert_eq!(log[0..7], [0x0A, 9, b'v', b'e', b'r', b's', b'i']);
         assert_eq!(log[11..19], [0x8A, 17, b'2', b'_', b'v', b'e', b'r', b's']);
@@ -603,7 +631,7 @@ mod tests {
         let flash = StdFlash::new(&mut log);
         let mut lsa_writer = LsaWriter::new(flash);
 
-        let result = lsa_writer.write_record(0x8001, b"error_test");
+        let result = lsa_writer.write_record_no_crc(0x8001, b"error_test");
 
         assert_eq!(result, Err(LsaError::InvalidKey));
     }
@@ -617,7 +645,7 @@ mod tests {
         let flash = StdFlash::new(&mut log);
         let mut lsa_writer = LsaWriter::new(flash);
 
-        let result = lsa_writer.write_record(0x0002, &payload);
+        let result = lsa_writer.write_record_no_crc(0x0002, &payload);
 
         assert_eq!(result, Err(LsaError::FlashBankFull));
     }
@@ -637,7 +665,7 @@ mod tests {
         // 1. Append the first version of the record
         let payload_1 = b"vwxyz";
 
-        let result_1 = lsa_writer.write_record(key, payload_1);
+        let result_1 = lsa_writer.write_record_no_crc(key, payload_1);
 
         assert_eq!(result_1, Ok(None));
         assert_eq!(lsa_writer.flash.log()[0..7], [0x8A, 0x05, b'v', b'w', b'x', b'y', b'z']);
@@ -645,7 +673,7 @@ mod tests {
 
         // Act: Append a second version of the exact same key
         let payload_2 = b"ABCDEF";
-        let result_2 = lsa_writer.write_record(key, payload_2);
+        let result_2 = lsa_writer.write_record_no_crc(key, payload_2);
 
         assert_eq!(result_2, Ok(Some(())));
 
@@ -694,13 +722,13 @@ mod tests {
 
         // 1. Append the first version of the data
         let payload1 = b"AB";
-        let res1 = lsa_writer.write_record(key, payload1);
+        let res1 = lsa_writer.write_record_no_crc(key, payload1);
         assert_eq!(Ok(None), res1);
         assert_eq!(lsa_writer.flash.log()[0..5], [0xD1, 0xF4, 0x02, b'A', b'B']);
 
         // 2. Append the second version of the same key (triggers the in-place bit flip on v1)
         let payload2 = b"XY";
-        let res2 = lsa_writer.write_record(key, payload2);
+        let res2 = lsa_writer.write_record_no_crc(key, payload2);
         assert_eq!(Ok(Some(())), res2);
         assert_eq!(lsa_writer.flash.log()[0..5], [0x51, 0xF4, 0x02, b'A', b'B']);
         assert_eq!(lsa_writer.flash.log()[5..10], [0xD1, 0xF4, 0x02, b'X', b'Y']);
@@ -739,7 +767,7 @@ mod tests {
         let flash = StdFlash::new(&mut log);
         let mut writer = LsaWriter::new(flash);
 
-        let result = writer.write_record(0x0001, b"hello");
+        let result = writer.write_record_no_crc(0x0001, b"hello");
 
         // The malformed header must produce an error.
         assert!(result.is_err());

@@ -108,4 +108,9 @@ mod crc_tests {
             assert_eq!(table_result, bit_by_bit_result, "CRC mismatch for payload: {payload:?}");
         }
     }
+    #[test]
+    fn test_crc() {
+        assert_eq!(CrcDvbS2::calculate(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), 0x88);
+        assert_eq!(CrcDvbS2::calculate(&[0x01, 0x02, 0x03, 0x04]), 0x75);
+    }
 }
