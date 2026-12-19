@@ -470,7 +470,7 @@ mod tests {
         let mut result = [0u8; STD_PAGE_SIZE];
         result.copy_from_slice(&log[..STD_PAGE_SIZE]);
 
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(clippy::cast_possible_truncation, trivial_numeric_casts)]
         for (i, _item) in result.iter().enumerate().take(STD_PAGE_SIZE) {
             //for i in 0..STD_PAGE_SIZE {
             let expected = match i {

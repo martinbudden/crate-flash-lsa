@@ -20,6 +20,8 @@ pub struct RpFlash<'a> {
     pub(crate) log: &'a mut [u8],
     /// The offset of the flash bank from the start of the flash memory.
     flash: Flash<'a, FLASH, Blocking, PHYSICAL_FLASH_SIZE>,
+    /// The offset of the flash bank from the start of the flash memory.
+    pub(crate) bank_start: usize,
 }
 
 #[allow(unused)]
@@ -29,7 +31,14 @@ impl<'a> RpFlash<'a> {
         #[allow(clippy::default_trait_access)]
         let peripherals = embassy_rp::init(Default::default());
         let flash = Flash::<_, Blocking, PHYSICAL_FLASH_SIZE>::new_blocking(peripherals.FLASH);
-        Self { log, flash }
+        Self { log, flash, bank_start: 0 }
+    }
+
+    /// Set the `bank_start` of a newly constructed `RpFlash`.
+    #[must_use]
+    pub fn with_bank(mut self, bank_start: usize) -> Self {
+        self.bank_start = bank_start;
+        self
     }
 }
 
