@@ -1,12 +1,12 @@
 #![cfg(feature = "rp")]
-#![allow(unused)]
-use super::{FlashStorage, LsaError};
+use super::LsaError;
 
-use embassy_rp::{
-    flash::{Blocking, Flash},
-    peripherals::FLASH,
-};
-
+use embassy_rp::flash::{Blocking, Flash, Instance};
+/*
+   let peripherals = embassy_rp::init(Default::default());
+   let flash = Flash::<_, Blocking, PHYSICAL_FLASH_SIZE>::new_blocking(peripherals.FLASH);
+   let storage = FlashStorageRp::new(flash, 32 * 1024, 256 * 1024)?;
+*/
 const RP_PAGE_SIZE: usize = 256;
 const RP_SECTOR_SIZE: usize = 4096;
 const RP_SECTOR_SIZE_U32: u32 = 4096;
@@ -14,26 +14,40 @@ const XIP_BASE: usize = 0x1000_0000;
 
 /// Raspberry Pi Pico flash storage.
 #[allow(missing_debug_implementations)]
-pub struct RpFlash<'a, const PHYSICAL_FLASH_SIZE: usize> {
-    flash: Flash<'a, FLASH, Blocking, PHYSICAL_FLASH_SIZE>,
+pub struct RpFlash<'a, T: Instance, const PHYSICAL_FLASH_SIZE: usize> {
+    flash: Flash<'a, T, Blocking, PHYSICAL_FLASH_SIZE>,
     log_size: usize,
     log_offset: usize,
 }
 
-impl<const PHYSICAL_FLASH_SIZE: usize> RpFlash<'_, PHYSICAL_FLASH_SIZE> {
+impl<'a, T: Instance, const PHYSICAL_FLASH_SIZE: usize> RpFlash<'a, T, PHYSICAL_FLASH_SIZE> {
     /// Constructor.
-    #[must_use]
-    pub fn new(log_size: usize, log_offset: usize) -> Self {
-        #[allow(clippy::default_trait_access)]
-        let peripherals = embassy_rp::init(Default::default());
+    /// # Errors
+    pub fn new(
+        flash: Flash<'a, T, Blocking, PHYSICAL_FLASH_SIZE>,
+        log_size: usize,
+        log_offset: usize,
+    ) -> Result<Self, LsaError> {
+        if log_size == 0 {
+            return Err(LsaError::InvalidFlashStorage);
+        }
 
-        let flash = Flash::<_, Blocking, PHYSICAL_FLASH_SIZE>::new_blocking(peripherals.FLASH);
+        if !log_offset.is_multiple_of(RP_SECTOR_SIZE) || !log_size.is_multiple_of(RP_SECTOR_SIZE) {
+            return Err(LsaError::InvalidFlashStorage);
+        }
 
-        Self { flash, log_size, log_offset }
+        let log_end = log_offset.checked_add(log_size).ok_or(LsaError::InvalidFlashStorage)?;
+
+        if log_end > PHYSICAL_FLASH_SIZE {
+            return Err(LsaError::InvalidFlashStorage);
+        }
+
+        Ok(Self { flash, log_size, log_offset })
     }
 }
 
-impl<const PHYSICAL_FLASH_SIZE: usize> RpFlash<'_, PHYSICAL_FLASH_SIZE> {
+#[allow(unused)]
+impl<T: Instance, const PHYSICAL_FLASH_SIZE: usize> RpFlash<'_, T, PHYSICAL_FLASH_SIZE> {
     const PAGE_SIZE: usize = RP_PAGE_SIZE;
     const SECTOR_SIZE: usize = RP_SECTOR_SIZE;
 
