@@ -31,6 +31,10 @@ mod flash_storage_std;
 mod variable_u14;
 
 pub use flash_storage::FlashStorage;
+#[cfg(feature = "rp")]
+pub use flash_storage_rp::RpFlash;
+#[cfg(feature = "std")]
+pub use flash_storage_std::StdFlash;
 pub use lsa_crc_dvb_s2::CrcDvbS2;
 pub use lsa_key::{Key, RecordHeader};
 pub use lsa_reader::{KlvRecord, LsaError, LsaReader};

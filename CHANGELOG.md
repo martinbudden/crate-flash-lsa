@@ -9,6 +9,17 @@ that is each release may contain incompatible API changes.
 
 Once the API has stabilized this project will adopt semantic versioning, the first release to do so will be `0.2.0`.
 
+## [0.1.1] - 2026-12-xx
+
+### Added
+
+- `FlashStorage` trait.
+- CRC checking.
+
+### Fixed
+
+- made fixes to `LsaWriter`.
+
 ## [0.1.0] - 2026-12-18
 
 Initial release.

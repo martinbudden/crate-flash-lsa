@@ -5,61 +5,56 @@ use super::{FlashStorage, Key, LsaError, RecordHeader, VariableU14};
 /// Writer for Log Structured Array.
 /// The following assumptions are made:
 /// The implementation assumes NOR-style flash with the following characteristics:
-/// 1. Data must be written in 256-byte pages.
-/// 2. Data can be erased in 4096-byte sectors.
+/// 1. Data must be written in `PAGE_SIZE` pages.
+/// 2. Data can be erased in `SECTOR_SIZE` sectors.
 /// 3. Individual bytes allow NOR-style one-to-zero bit transitions.
 #[allow(missing_debug_implementations)]
-pub struct LsaWriter<F>
+pub struct LsaWriter<F, const PAGE_SIZE: usize>
 where
     F: FlashStorage,
 {
-    pub(crate) flash: F,
+    pub(crate) flash_storage: F,
 }
 
-impl<F> LsaWriter<F>
+impl<F, const PAGE_SIZE: usize> LsaWriter<F, PAGE_SIZE>
 where
     F: FlashStorage,
 {
-    /// A flash page is the minimum writable unit.
-    pub const PAGE_SIZE: usize = 256;
-
     /// A flash sector is the minimum erasable unit.
-    pub const SECTOR_SIZE: usize = 4096;
-    /// A flash sector is the minimum erasable unit.
-    pub const SECTOR_SIZE_U32: u32 = 4096;
+    pub const SECTOR_SIZE: usize = F::SECTOR_SIZE;
 
     /// Maximum size of a record's payload.
     pub const MAX_PAYLOAD_SIZE: usize = VariableU14::MAX_2_BYTE_VALUE as usize;
 
     /// Constructor.
     #[must_use]
-    pub fn new(flash: F) -> Self {
-        Self { flash }
+    pub fn new(flash_storage: F) -> Self {
+        Self { flash_storage }
     }
 }
 
-impl<F> LsaWriter<F>
+impl<F, const PAGE_SIZE: usize> LsaWriter<F, PAGE_SIZE>
 where
     F: FlashStorage,
 {
     /// # Errors
     pub fn write_page(&mut self, log_offset: usize, page_buffer: &[u8]) -> Result<(), LsaError> {
-        self.flash.write_page(log_offset, page_buffer).map_err(|_| LsaError::FlashWriteError)
+        self.flash_storage.write_page(log_offset, page_buffer).map_err(|_| LsaError::FlashWriteError)
     }
 
     /// # Errors
     pub fn clear_live_bit(&mut self, log_offset: usize) -> Result<(), LsaError> {
-        self.flash.clear_live_bit(log_offset).map_err(|_| LsaError::FlashWriteError)
+        self.flash_storage.clear_live_bit(log_offset).map_err(|_| LsaError::FlashWriteError)
     }
 
     /// # Errors
     pub fn erase_sector(&mut self, log_offset: usize) -> Result<(), LsaError> {
-        self.flash.erase_sector(log_offset).map_err(|_| LsaError::FlashEraseError)
+        self.flash_storage.erase_sector(log_offset).map_err(|_| LsaError::FlashEraseError)
     }
     /// Read record.
     /// # Errors
     pub fn read_record(&self, key: u16) -> Result<Option<super::KlvRecord<'_>>, LsaError> {
-        super::LsaReader::read_record_by_walking_log(self.flash.log(), key)
+        super::LsaReader::read_record_by_walking_log(self.flash_storage.log(), key)
     }
 
     /// Delete the record(s) with the given key by clearing its live bit.
@@ -77,14 +72,14 @@ where
         // Walk the flash looking for all live records with the given key.
         let mut read_cursor = 0;
         let mut first_deleted_cursor: Option<usize> = None;
-        while read_cursor + k_size <= self.flash.log().len() {
-            let (hdr_key, _k_size) =
-                RecordHeader::key_decode(self.flash.log(), read_cursor).map_err(|_| LsaError::InvalidRecordKey)?;
-            // Stop early if we hit unwritten padding at the end of the log
+        while read_cursor + k_size <= self.flash_storage.capacity() {
+            let (hdr_key, _k_size) = RecordHeader::key_decode(self.flash_storage.log(), read_cursor)
+                .map_err(|_| LsaError::InvalidRecordKey)?;
+            // Stop early if we hit erased flash at the end of the log
             if hdr_key == Key::ERASED_FLASH_WORD {
                 break;
             }
-            let hdr = RecordHeader::from_log_cursor(self.flash.log(), read_cursor)?;
+            let hdr = RecordHeader::from_log_cursor(self.flash_storage.log(), read_cursor)?;
             if hdr_key == key {
                 // If we have found a record with the given key, then delete it by clearing its live bit.
                 self.clear_live_bit(read_cursor)?;
@@ -95,9 +90,9 @@ where
             read_cursor = read_cursor
                 .checked_add(hdr.k_size)
                 .and_then(|cursor| cursor.checked_add(hdr.l_size))
-                .and_then(|cursor| cursor.checked_add(hdr.payload_size))
+                .and_then(|cursor| cursor.checked_add(hdr.payload_data_size))
                 .ok_or(LsaError::OffsetOverflow)?;
-            if read_cursor > self.flash.log().len() {
+            if read_cursor > self.flash_storage.capacity() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
         }
@@ -118,7 +113,7 @@ where
         self.write_record(key, data, true)
     }
 
-    /// Writes a record by writing to flash in sequential, 256-byte chunks.
+    /// Writes a record by writing to flash in sequential, `PAGE_SIZE` chunks.
     /// First if tries to find a record with the given key in the log.
     /// If this record is the same as the new record, then nothing is written.
     /// Otherwise the new record appended to the end of the log, and once that write has completed,
@@ -141,22 +136,24 @@ where
         // Parse the first record.
         // An erased flash region returns ERASED_FLASH_WORD.
         // Any genuine parsing error is propagated to the caller.
-        let mut hdr = RecordHeader::from_log_cursor(self.flash.log(), cursor)?;
+        let mut hdr = RecordHeader::from_log_cursor(self.flash_storage.log(), cursor)?;
 
         // log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
         while hdr.key != Key::ERASED_FLASH_WORD {
             if hdr.key == key_live {
-                // Check if the found record is the same as the one we want to write.
+                // Check if the found payload data (excluding the CRC byte) is the same as the data we want to write.
                 // If it is, then we don't need to write it.
-                let found_payload_offset = cursor
+                let found_payload_data_start = cursor
                     .checked_add(hdr.k_size)
                     .and_then(|v| v.checked_add(hdr.l_size))
+                    .and_then(|v| v.checked_add(hdr.c_size))
                     .ok_or(LsaError::OffsetOverflow)?;
 
-                let found_payload_end =
-                    found_payload_offset.checked_add(hdr.payload_size).ok_or(LsaError::OffsetOverflow)?;
+                let found_payload_data_end =
+                    found_payload_data_start.checked_add(hdr.payload_data_size).ok_or(LsaError::OffsetOverflow)?;
 
-                if hdr.payload_size == data.len() && data == &self.flash.log()[found_payload_offset..found_payload_end]
+                if hdr.payload_data_size == data.len()
+                    && data == &self.flash_storage.log()[found_payload_data_start..found_payload_data_end]
                 {
                     return Ok(Some(()));
                 }
@@ -172,14 +169,15 @@ where
             cursor = cursor
                 .checked_add(hdr.k_size)
                 .and_then(|v| v.checked_add(hdr.l_size))
-                .and_then(|v| v.checked_add(hdr.payload_size))
+                .and_then(|v| v.checked_add(hdr.c_size))
+                .and_then(|v| v.checked_add(hdr.payload_data_size))
                 .ok_or(LsaError::OffsetOverflow)?;
-            if cursor > self.flash.log().len() {
+            if cursor > self.flash_storage.capacity() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
             // Parse the next record.
             // Propagate errors rather than silently ignoring them.
-            hdr = RecordHeader::from_log_cursor(self.flash.log(), cursor)?;
+            hdr = RecordHeader::from_log_cursor(self.flash_storage.log(), cursor)?;
 
             log::info!("read_cursor {cursor}");
         }
@@ -189,7 +187,7 @@ where
 
         let record_size =
             RecordHeader::key_size_unchecked(key) + VariableU14::encoded_size_unchecked(data.len()) + data.len();
-        if cursor + record_size > self.flash.log().len() {
+        if cursor + record_size > self.flash_storage.capacity() {
             return Err(LsaError::FlashBankFull);
         }
 
@@ -244,26 +242,25 @@ where
         self.flash_write(offset, data)
     }
 
-    /// Write data to flash splitting it into 256 byte (`PAGE_SIZE`) chunks using `write_page_to_flash`.
-    /// It accounts for the case where `data.len() > 256`.
-    /// Note that offset can be any value, it does not have to be a multiple of 256.
+    /// Write data to flash splitting it into `PAGE_SIZE` chunks using `write_page_to_flash`.
+    /// It accounts for the case where `data.len() > PAGE_SIZE`.
+    /// Note that offset can be any value, it does not have to be a multiple of `PAGE_SIZE`.
     /// # Errors
     fn flash_write(&mut self, offset: usize, data: &[u8]) -> Result<(), LsaError> {
-        const PAGE_SIZE: usize = 256;
         let mut page_buffer = [0u8; PAGE_SIZE];
 
         let mut pos = offset;
         let mut remaining = data;
 
         while !remaining.is_empty() {
-            let page_index = pos / Self::PAGE_SIZE;
-            let flash_offset = page_index * Self::PAGE_SIZE;
+            let page_index = pos / PAGE_SIZE;
+            let flash_offset = page_index * PAGE_SIZE;
 
             // Get the existing contents of the page.
-            page_buffer.copy_from_slice(&self.flash.log()[flash_offset..flash_offset + Self::PAGE_SIZE]);
+            page_buffer.copy_from_slice(&self.flash_storage.log()[flash_offset..flash_offset + PAGE_SIZE]);
 
             let page_offset = pos - flash_offset;
-            let bytes_to_end_of_page = Self::PAGE_SIZE - page_offset;
+            let bytes_to_end_of_page = PAGE_SIZE - page_offset;
             let bytes_to_write = remaining.len().min(bytes_to_end_of_page);
 
             // Modify only the requested bytes.
@@ -295,7 +292,9 @@ mod test_traits {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    const TEST_FLASH_SIZE: usize = 0x2_0000;
+    const PAGE_SIZE: usize = STD_PAGE_SIZE;
+    const SECTOR_SIZE: usize = 0x1000;
+    const TEST_FLASH_SIZE: usize = SECTOR_SIZE * 4;
     use crate::flash_storage_std::{STD_PAGE_SIZE, StdFlash};
 
     use super::*;
@@ -310,38 +309,34 @@ mod tests {
 
     #[test]
     fn write_within_single_page() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let data = [0x11, 0x22, 0x33, 0x44];
         _ = lsa_writer.flash_write(100, &data);
 
-        assert_eq!(data[0], log[100]);
-        assert_eq!(data[1], log[101]);
-        assert_eq!(data[2], log[102]);
-        assert_eq!(data[3], log[103]);
+        assert_eq!(data[0], flash[100]);
+        assert_eq!(data[1], flash[101]);
+        assert_eq!(data[2], flash[102]);
+        assert_eq!(data[3], flash[103]);
 
         let mut result = [0u8; 4];
-        result.copy_from_slice(&log[100..104]);
+        result.copy_from_slice(&flash[100..104]);
         assert_eq!(data, result);
     }
     #[test]
     fn write_exactly_one_page() {
-        const PAGE_SIZE: usize = STD_PAGE_SIZE;
-
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let data = [0x42; PAGE_SIZE];
 
         _ = lsa_writer.flash_write(0, &data);
 
         let mut result = [0u8; PAGE_SIZE];
-        result.copy_from_slice(&log[..PAGE_SIZE]);
+        result.copy_from_slice(&flash[..PAGE_SIZE]);
         assert_eq!(data, result);
     }
     #[test]
@@ -349,10 +344,9 @@ mod tests {
         const LEN: usize = 16;
         let offset = 240;
 
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         // Starts 16 bytes before the end of page 0.
         let data = [0x42; LEN];
@@ -360,73 +354,69 @@ mod tests {
         _ = lsa_writer.flash_write(offset, &data);
 
         let mut result = [0u8; LEN];
-        result.copy_from_slice(&log[offset..offset + LEN]);
+        result.copy_from_slice(&flash[offset..offset + LEN]);
         assert_eq!(data, result);
     }
     #[test]
     fn write_spanning_multiple_pages() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let data = vec![0x42; 600];
 
         _ = lsa_writer.flash_write(100, &data);
 
         let mut result = [0u8; 600];
-        result.copy_from_slice(&log[100..700]);
+        result.copy_from_slice(&flash[100..700]);
         assert_eq!(data, result);
     }
 
     #[test]
     fn preserves_bytes_outside_write() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
 
         // Put some existing data in the mock flash.
-        log[90] = 0xAA;
-        log[100] = 0xBB;
-        log[110] = 0xCC;
-        log[200] = 0xDD;
+        flash[90] = 0xAA;
+        flash[100] = 0xBB;
+        flash[110] = 0xCC;
+        flash[200] = 0xDD;
 
-        let std_flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(std_flash);
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let data = [0x11, 0x22, 0x33];
 
         _ = lsa_writer.flash_write(100, &data);
 
-        assert_eq!(log[90], 0xAA);
-        assert_eq!(log[100], 0x11);
-        assert_eq!(log[101], 0x22);
-        assert_eq!(log[102], 0x33);
-        assert_eq!(log[110], 0xCC);
-        assert_eq!(log[200], 0xDD);
+        assert_eq!(flash[90], 0xAA);
+        assert_eq!(flash[100], 0x11);
+        assert_eq!(flash[101], 0x22);
+        assert_eq!(flash[102], 0x33);
+        assert_eq!(flash[110], 0xCC);
+        assert_eq!(flash[200], 0xDD);
     }
 
     #[test]
     fn write_at_start_of_flash() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let data = [1, 2, 3, 4];
 
         _ = lsa_writer.flash_write(0, &data);
 
         let mut result = [0u8; 4];
-        result.copy_from_slice(&log[..4]);
+        result.copy_from_slice(&flash[..4]);
         assert_eq!(data, result);
     }
 
     #[test]
     fn write_at_end_of_flash() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let offset = TEST_FLASH_SIZE - 10;
         let data = [0x55; 10];
@@ -434,21 +424,20 @@ mod tests {
         _ = lsa_writer.flash_write(offset, &data);
 
         let mut result = [0u8; 10];
-        result.copy_from_slice(&log[offset..TEST_FLASH_SIZE]);
+        result.copy_from_slice(&flash[offset..TEST_FLASH_SIZE]);
         assert_eq!(data, result);
     }
     #[test]
     fn unaligned_write_preserves_entire_page() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
 
         #[allow(clippy::cast_possible_truncation)]
-        for (i, item) in log.iter_mut().enumerate().take(STD_PAGE_SIZE) {
+        for (i, item) in flash.iter_mut().enumerate().take(STD_PAGE_SIZE) {
             *item = i as u8;
         }
 
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let data = [
             0x24, // 0x64 -> 0x24
@@ -459,7 +448,7 @@ mod tests {
         _ = lsa_writer.flash_write(100, &data);
 
         let mut result = [0u8; STD_PAGE_SIZE];
-        result.copy_from_slice(&log[..STD_PAGE_SIZE]);
+        result.copy_from_slice(&flash[..STD_PAGE_SIZE]);
 
         #[allow(clippy::cast_possible_truncation, trivial_numeric_casts)]
         for (i, _item) in result.iter().enumerate().take(STD_PAGE_SIZE) {
@@ -476,20 +465,19 @@ mod tests {
     }
     #[test]
     fn write_rejects_zero_to_one_transition() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
 
-        log[100] = 0x00;
+        flash[100] = 0x00;
 
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let result = lsa_writer.flash_write(100, &[0xFF]);
 
         assert!(result.is_err());
 
         // The flash must remain unchanged.
-        assert_eq!(0, log[100]);
+        assert_eq!(0, flash[100]);
     }
 
     // =========================================================================
@@ -498,10 +486,9 @@ mod tests {
 
     #[test]
     fn test_clear_live_bit() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let result = lsa_writer.clear_live_bit(0);
         assert_eq!(result, Ok(()));
@@ -520,65 +507,63 @@ mod tests {
         let result = lsa_writer.clear_live_bit(1026);
         assert_eq!(result, Ok(()));
 
-        assert_eq!(0x7F, log[0]);
-        assert_eq!(0x7F, log[254]);
-        assert_eq!(0x7F, log[255]);
-        assert_eq!(0x7F, log[256]);
-        assert_eq!(0x7F, log[1023]);
-        assert_eq!(0x7F, log[1024]);
-        assert_eq!(0x7F, log[1025]);
-        assert_eq!(0x7F, log[1026]);
+        assert_eq!(0x7F, flash[0]);
+        assert_eq!(0x7F, flash[254]);
+        assert_eq!(0x7F, flash[255]);
+        assert_eq!(0x7F, flash[256]);
+        assert_eq!(0x7F, flash[1023]);
+        assert_eq!(0x7F, flash[1024]);
+        assert_eq!(0x7F, flash[1025]);
+        assert_eq!(0x7F, flash[1026]);
     }
     #[test]
     fn append_should_pack_small_record_into_fresh_flash_correctly() {
         let data = b"hello";
 
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let key = 0x0001;
         assert!(Key::is_valid(key));
-        let result = RecordHeader::from_log_cursor(lsa_writer.flash.log(), 0);
+        let result = RecordHeader::from_log_cursor(lsa_writer.flash_storage.log(), 0);
         assert!(result.is_ok());
         if let Ok(hdr) = result {
             assert_eq!(hdr.key, Key::ERASED_FLASH_WORD);
-            assert_eq!(hdr.payload_size, 0);
+            assert_eq!(hdr.payload_data_size, 0);
             assert_eq!(hdr.k_size, 2);
             assert_eq!(hdr.l_size, 1);
         }
         let result = lsa_writer.write_record_no_crc(key, data);
 
         assert_eq!(result, Ok(None));
-        assert_eq!([0x81, 0x05, b'h', b'e', b'l', b'l', b'o'], log[0..7]);
-        assert_eq!(u16::from_be_bytes([log[0], log[1]]), 0x8105);
-        assert_eq!(log[1], 5);
-        assert_eq!(&log[2..7], data);
+        assert_eq!([0x81, 0x05, b'h', b'e', b'l', b'l', b'o'], flash[0..7]);
+        assert_eq!(u16::from_be_bytes([flash[0], flash[1]]), 0x8105);
+        assert_eq!(flash[1], 5);
+        assert_eq!(&flash[2..7], data);
     }
 
     #[test]
     fn append_should_support_large_payloads_crossing_multiple_page_boundaries() {
-        // Create a payload larger than a single 256-byte flash page
+        // Create a payload larger than a single PAGE_SIZE flash page
         let data = &[0xAAu8; 300];
 
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let result = lsa_writer.write_record_no_crc(0x0001, data);
 
         assert_eq!(result, Ok(None));
-        assert_eq!(log[0..3], [0x81, 0x40, 0xEC]);
+        assert_eq!(flash[0..3], [0x81, 0x40, 0xEC]);
 
         #[allow(clippy::cast_possible_truncation)]
         let result = VariableU14::encode(data.len() as u16);
         assert!(result.is_ok());
         if let Ok(([bytes_0, bytes_1, ..], _size)) = result {
-            assert_eq!(bytes_0, log[1]);
-            assert_eq!(bytes_1, log[2]);
-            assert_eq!(&log[3..303], &data[..]);
+            assert_eq!(bytes_0, flash[1]);
+            assert_eq!(bytes_1, flash[2]);
+            assert_eq!(&flash[3..303], &data[..]);
         }
     }
 
@@ -588,21 +573,20 @@ mod tests {
 
     #[test]
     fn append_should_invalidate_old_duplicate_key_by_clearing_top_bit() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let key = 0x000A;
         assert!(Key::is_valid(key));
         let result = lsa_writer.write_record_no_crc(key, b"version_1");
-        assert_eq!(lsa_writer.flash.log()[0..7], [0x8A, 0x09, b'v', b'e', b'r', b's', b'i']);
+        assert_eq!(lsa_writer.flash_storage.log()[0..7], [0x8A, 0x09, b'v', b'e', b'r', b's', b'i']);
         assert_eq!(result, Ok(None));
 
         let _result = lsa_writer.write_record_no_crc(key, b"2_version_updated");
         // Check the first record: The top bit must be flipped from 1 to 0 (0x8A -> 0x0A)
-        assert_eq!(log[0..7], [0x0A, 9, b'v', b'e', b'r', b's', b'i']);
-        assert_eq!(log[11..19], [0x8A, 17, b'2', b'_', b'v', b'e', b'r', b's']);
+        assert_eq!(flash[0..7], [0x0A, 9, b'v', b'e', b'r', b's', b'i']);
+        assert_eq!(flash[11..19], [0x8A, 17, b'2', b'_', b'v', b'e', b'r', b's']);
 
         // Check the second record: The new version is written safely with its live bit intact
         //let second_record_offset = 4 + b"version_1".len();
@@ -617,10 +601,9 @@ mod tests {
 
     #[test]
     fn append_should_fail_when_key_does_not_have_live_top_bit_set() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let result = lsa_writer.write_record_no_crc(0x8001, b"error_test");
 
@@ -632,9 +615,9 @@ mod tests {
         // Create a payload that will exceed the size of the 4096-byte sector
         let payload = [0x55u8; 8193];
 
-        let mut log = [0xFFu8; 4096];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; 4096];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let result = lsa_writer.write_record_no_crc(0x0002, &payload);
 
@@ -646,10 +629,9 @@ mod tests {
 
         log::info!("Starting test");
 
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let key: u16 = 0x000A;
 
@@ -659,8 +641,8 @@ mod tests {
         let result_1 = lsa_writer.write_record_no_crc(key, payload_1);
 
         assert_eq!(result_1, Ok(None));
-        assert_eq!(lsa_writer.flash.log()[0..7], [0x8A, 0x05, b'v', b'w', b'x', b'y', b'z']);
-        assert_eq!(lsa_writer.flash.log()[7..16], [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(lsa_writer.flash_storage.log()[0..7], [0x8A, 0x05, b'v', b'w', b'x', b'y', b'z']);
+        assert_eq!(lsa_writer.flash_storage.log()[7..16], [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
 
         // Act: Append a second version of the exact same key
         let payload_2 = b"ABCDEF";
@@ -669,9 +651,9 @@ mod tests {
         assert_eq!(result_2, Ok(Some(())));
 
         // Pull the final physical state of the flash chip to verify the bitwise changes
-        assert_eq!(lsa_writer.flash.log()[0..7], [0x0A, 0x05, b'v', b'w', b'x', b'y', b'z']);
+        assert_eq!(lsa_writer.flash_storage.log()[0..7], [0x0A, 0x05, b'v', b'w', b'x', b'y', b'z']);
 
-        assert_eq!(lsa_writer.flash.log()[7..16], [0x8A, 0x06, b'A', b'B', b'C', b'D', b'E', b'F', 0xFF]);
+        assert_eq!(lsa_writer.flash_storage.log()[7..16], [0x8A, 0x06, b'A', b'B', b'C', b'D', b'E', b'F', 0xFF]);
 
         // 3. Verify the First Record was invalidated in-place
         // The key at offset 0 should now have its top bit set to 0 (0x800A -> 0x000A)
@@ -704,26 +686,25 @@ mod tests {
 
         let key: u16 = 0x1234;
 
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
-        let flash = StdFlash::new(&mut log);
-        let mut lsa_writer = LsaWriter::new(flash);
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
-        assert_eq!([0xff, 0xff], lsa_writer.flash.log()[0..2]);
+        assert_eq!([0xff, 0xff], lsa_writer.flash_storage.log()[0..2]);
 
         // 1. Append the first version of the data
         let payload1 = b"AB";
         let res1 = lsa_writer.write_record_no_crc(key, payload1);
         assert_eq!(Ok(None), res1);
-        assert_eq!(lsa_writer.flash.log()[0..5], [0xD1, 0xF4, 0x02, b'A', b'B']);
+        assert_eq!(lsa_writer.flash_storage.log()[0..5], [0xD1, 0xF4, 0x02, b'A', b'B']);
 
         // 2. Append the second version of the same key (triggers the in-place bit flip on v1)
         let payload2 = b"XY";
         let res2 = lsa_writer.write_record_no_crc(key, payload2);
         assert_eq!(Ok(Some(())), res2);
-        assert_eq!(lsa_writer.flash.log()[0..5], [0x51, 0xF4, 0x02, b'A', b'B']);
-        assert_eq!(lsa_writer.flash.log()[5..10], [0xD1, 0xF4, 0x02, b'X', b'Y']);
-        assert_eq!(lsa_writer.flash.log()[10..15], [0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(lsa_writer.flash_storage.log()[0..5], [0x51, 0xF4, 0x02, b'A', b'B']);
+        assert_eq!(lsa_writer.flash_storage.log()[5..10], [0xD1, 0xF4, 0x02, b'X', b'Y']);
+        assert_eq!(lsa_writer.flash_storage.log()[10..15], [0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
 
         let search_result = lsa_writer.read_record(key);
         assert!(search_result.is_ok(), "\n**** The search loop failed or returned an error\n");
@@ -746,17 +727,16 @@ mod tests {
 
     #[test]
     fn write_record_propagates_invalid_header_error() {
-        #[allow(clippy::large_stack_arrays)]
-        let mut log = [0xFFu8; TEST_FLASH_SIZE];
+        let mut flash = [0xFFu8; TEST_FLASH_SIZE];
 
         // Simulate a corrupted record header.
-        log[0] = 0x00;
-        log[1] = 0x00;
+        flash[0] = 0x00;
+        flash[1] = 0x00;
 
-        let original_flash = log;
+        let original_flash = flash;
 
-        let flash = StdFlash::new(&mut log);
-        let mut writer = LsaWriter::new(flash);
+        let flash_storage = StdFlash::new(&mut flash);
+        let mut writer = LsaWriter::<StdFlash, PAGE_SIZE>::new(flash_storage);
 
         let result = writer.write_record_no_crc(0x0001, b"hello");
 
@@ -764,6 +744,6 @@ mod tests {
         assert!(result.is_err());
 
         // No flash contents should have been modified.
-        assert_eq!(writer.flash.log(), &original_flash);
+        assert_eq!(writer.flash_storage.log(), &original_flash);
     }
 }

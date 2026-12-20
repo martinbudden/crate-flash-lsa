@@ -1,27 +1,24 @@
 #![cfg(feature = "std")]
 use super::{FlashStorage, LsaError};
 
-#[allow(unused)]
 pub const STD_PAGE_SIZE: usize = 256;
-#[allow(unused)]
 pub const STD_SECTOR_SIZE: usize = 4096;
-#[allow(unused)]
-pub const PHYSICAL_FLASH_SIZE: usize = 0x2000;
 
-#[allow(unused)]
+/// std representation of flash storage, for test purposes.
+#[derive(Debug)]
 pub struct StdFlash<'a> {
     pub(crate) log: &'a mut [u8],
 }
 
 #[allow(unused)]
 impl<'a> StdFlash<'a> {
+    /// Constructor.
     pub fn new(log: &'a mut [u8]) -> Self {
         Self { log }
     }
 }
 
 impl FlashStorage for StdFlash<'_> {
-    type Error = LsaError;
     const PAGE_SIZE: usize = STD_PAGE_SIZE;
     const SECTOR_SIZE: usize = STD_SECTOR_SIZE;
 
@@ -30,7 +27,7 @@ impl FlashStorage for StdFlash<'_> {
     }
 
     fn capacity(&self) -> usize {
-        PHYSICAL_FLASH_SIZE
+        self.log.len()
     }
 
     /// # Errors
@@ -51,15 +48,17 @@ impl FlashStorage for StdFlash<'_> {
         for (existing, &new) in flash_page.iter_mut().zip(page_buffer) {
             *existing &= new;
         }
+
         Ok(())
     }
 
-    /// Clears the live bit (bit 7) at `log_offset`.
+    /// Clears the live bit (bit-7) at `log_offset`.
     /// # Errors
     /// Returns an error if the offset is outside the flash region.
     fn clear_live_bit(&mut self, log_offset: usize) -> Result<(), LsaError> {
         const LIVE_BIT_MASK: u8 = 0x7F;
-        if log_offset >= self.log.len() {
+
+        if log_offset >= self.log().len() {
             return Err(LsaError::WritePastEndOfLog);
         }
         self.log[log_offset] &= LIVE_BIT_MASK;
@@ -76,12 +75,12 @@ impl FlashStorage for StdFlash<'_> {
             return Err(LsaError::FlashUnaligned);
         }
         let sector_end = log_offset.checked_add(Self::SECTOR_SIZE).ok_or(LsaError::FlashOutOfBounds)?;
-        let sector = self.log.get_mut(log_offset..sector_end).ok_or(LsaError::FlashOutOfBounds)?;
+        let sector_buffer = self.log.get_mut(log_offset..sector_end).ok_or(LsaError::FlashOutOfBounds)?;
         // Don't erase an already-erased sector.
-        if sector.iter().all(|&byte| byte == BYTE_ERASED) {
+        if sector_buffer.iter().all(|&byte| byte == BYTE_ERASED) {
             return Ok(());
         }
-        sector.fill(BYTE_ERASED);
+        sector_buffer.fill(BYTE_ERASED);
 
         Ok(())
     }

@@ -57,24 +57,24 @@ impl LsaReader<'_> {
                 .and_then(|v| v.checked_add(hdr.l_size))
                 .ok_or(LsaError::OffsetOverflow)?;
 
-            let payload_start = crc_offset.checked_add(hdr.c_size).ok_or(LsaError::OffsetOverflow)?;
-            let payload_end = payload_start.checked_add(hdr.payload_size).ok_or(LsaError::OffsetOverflow)?;
-            if payload_end > self.log.len() {
+            let payload_data_start = crc_offset.checked_add(hdr.c_size).ok_or(LsaError::OffsetOverflow)?;
+            let payload_data_end = payload_data_start.checked_add(hdr.payload_data_size).ok_or(LsaError::OffsetOverflow)?;
+            if payload_data_end > self.log.len() {
                 return Err(LsaError::TruncatedPayload);
             }
 
             if hdr.key_is_live() && hdr.key != Key::SENTINEL {
                 if hdr.c_size != 0 {
                     let received_crc = self.log[crc_offset];
-                    let calculated_crc = CrcDvbS2::calculate(&self.log[payload_start..payload_end]);
+                    let calculated_crc = CrcDvbS2::calculate(&self.log[payload_data_start..payload_data_end]);
                     if received_crc != calculated_crc {
                         return Err(LsaError::CrcCheckFailed);
                     }
                 }
-                let record = KlvRecord { key: hdr.key & Key::ID_MASK, value: &self.log[payload_start..payload_end] };
-                return Ok(Some((record, payload_end)));
+                let record = KlvRecord { key: hdr.key & Key::ID_MASK, value: &self.log[payload_data_start..payload_data_end] };
+                return Ok(Some((record, payload_data_end)));
             }
-            cursor = payload_end;
+            cursor = payload_data_end;
         }
     }
 
@@ -110,7 +110,7 @@ impl LsaReader<'_> {
                 .ok_or(LsaError::OffsetOverflow)?;
 
             let payload_start = crc_offset.checked_add(hdr.c_size).ok_or(LsaError::OffsetOverflow)?;
-            let payload_end = payload_start.checked_add(hdr.payload_size).ok_or(LsaError::OffsetOverflow)?;
+            let payload_end = payload_start.checked_add(hdr.payload_data_size).ok_or(LsaError::OffsetOverflow)?;
             if payload_end > log.len() {
                 return Err(LsaError::TruncatedPayload);
             }
@@ -385,7 +385,7 @@ mod tests {
             assert_eq!(0x8001, hdr.key);
             assert_eq!(1, hdr.k_size);
             assert_eq!(1, hdr.l_size);
-            assert_eq!(6, hdr.payload_size);
+            assert_eq!(6, hdr.payload_data_size);
         }
         let result = RecordHeader::from_log_cursor(log, 8);
         assert!(result.is_ok());
@@ -393,7 +393,7 @@ mod tests {
             assert_eq!(0x8002, hdr.key);
             assert_eq!(1, hdr.k_size);
             assert_eq!(1, hdr.l_size);
-            assert_eq!(20, hdr.payload_size);
+            assert_eq!(20, hdr.payload_data_size);
         }
 
         let result = LsaReader::read_record_by_walking_log(log, 0x0001);
@@ -615,7 +615,7 @@ mod tests {
     }
     #[test]
     fn test_read_next_record_returns_correct_payload() {
-        const LOG_OFFSET:usize = SECTOR_SIZE;
+        const LOG_OFFSET: usize = SECTOR_SIZE;
         let mut flash = [0xFFu8; FLASH_SIZE];
 
         let mut cursor = LOG_OFFSET;

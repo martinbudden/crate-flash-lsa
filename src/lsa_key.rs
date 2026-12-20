@@ -49,8 +49,8 @@ impl Key {
 pub struct RecordHeader {
     /// Record key.
     pub key: u16,
-    /// Size of record payload.
-    pub payload_size: usize,
+    /// Size of record payload data, excluding the CRC byte if there was one.
+    pub payload_data_size: usize,
     /// Size of key field.
     pub k_size: usize,
     /// Size of length field.
@@ -126,38 +126,39 @@ impl RecordHeader {
 
         // Stop early if we hit erased flash at the end of the log
         if log[cursor] == Key::ERASED_FLASH_BYTE && log[cursor + 1] == Key::ERASED_FLASH_BYTE {
-            return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_size: 0, k_size: 2, l_size: 1, c_size: 0 });
+            return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_data_size: 0, k_size: 2, l_size: 1, c_size: 0 });
         }
 
         let (key, k_size) = RecordHeader::key_decode(log, cursor).map_err(|_| LsaError::InvalidRecordKey)?;
         if !Key::is_valid(key & Key::ID_MASK) {
             return Err(LsaError::InvalidKey);
         }
-        let key_end = cursor.checked_add(k_size).ok_or(LsaError::OffsetOverflow)?;
-        if key_end >= log.len() {
+        let l_offset = cursor.checked_add(k_size).ok_or(LsaError::OffsetOverflow)?;
+        if l_offset >= log.len() {
             return Err(LsaError::ReadPastEndOfLog);
         }
         // Determine size of length field.
-        let l_size = Self::l_size(log[cursor + k_size]);
+        let l_size = Self::l_size(log[l_offset]);
 
-        let header_end = key_end.checked_add(l_size).ok_or(LsaError::OffsetOverflow)?;
-        if header_end > log.len() {
+        let payload_offset = l_offset.checked_add(l_size).ok_or(LsaError::OffsetOverflow)?;
+        if payload_offset > log.len() {
             return Err(LsaError::ReadPastEndOfLog);
         }
 
-        // Decode length.
-        let (payload_size, payload_len_size) =
-            VariableU14::decode(&log[key_end..header_end]).map_err(|_| LsaError::ReadPayloadLengthOutOfRange)?;
-        if payload_len_size != l_size {
+        // Decode payload size. This includes the CRC byte, if there is one.
+        let (payload_size, payload_l_size) =
+            VariableU14::decode(&log[l_offset..payload_offset]).map_err(|_| LsaError::ReadPayloadLengthOutOfRange)?;
+        if payload_l_size != l_size {
             return Err(LsaError::CorruptedHeader);
         }
         let c_size = Self::c_size(payload_size);
         // Clear the reserved bit.
         let payload_size = payload_size & VariableU14::UNRESERVED_MASK_U16;
 
-        let payload_size = usize::from(payload_size) - c_size;
+        // Return the length of the payload_data, which excludes the CRC byte, if there was one.
+        let payload_data_size = usize::from(payload_size) - c_size;
 
-        Ok(Self { key, payload_size, k_size, l_size, c_size })
+        Ok(Self { key, payload_data_size, k_size, l_size, c_size })
     }
 }
 
