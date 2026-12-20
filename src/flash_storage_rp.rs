@@ -12,12 +12,12 @@ The calling application can set up flash as follows:
 
 const RP_PAGE_SIZE: usize = 256;
 const RP_SECTOR_SIZE: usize = 4096;
-const RP_SECTOR_SIZE_U32: u32 = 4096;
 const XIP_BASE: usize = 0x1000_0000;
 
 /// Raspberry Pi Pico flash storage.
 #[allow(missing_debug_implementations)]
 pub struct RpFlash<'a, T: Instance, const PHYSICAL_FLASH_SIZE: usize> {
+    #[allow(unused)]
     flash: Flash<'a, T, Blocking, PHYSICAL_FLASH_SIZE>,
     log_size: usize,
     log_offset: usize,

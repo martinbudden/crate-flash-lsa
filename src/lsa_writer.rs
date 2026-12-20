@@ -29,6 +29,7 @@ where
     /// Constructor.
     #[must_use]
     pub fn new(flash_storage: F) -> Self {
+        debug_assert_eq!(PAGE_SIZE, F::WRITE_SIZE);
         Self { flash_storage }
     }
 }
