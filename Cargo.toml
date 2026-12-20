@@ -91,6 +91,7 @@ esp32 = [
 # Hardware-specific Embassy HAL
 cortex-m = { version = "0.7.10", optional = true }
 cortex-m-rt = { version = "0.7.7", optional = true }
+embedded-storage = { version = "0.3.2" }
 embedded-sdmmc = { version = "0.10.0", default-features = false, features = ["log"], optional = true }
 
 # Raspberry Pi Pico specific

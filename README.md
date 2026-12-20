@@ -49,6 +49,7 @@ It is less appropriate as a general-purpose database.
 ### Flash characteristics
 
 `flash-lsa` requires the the underlying flash ROM supports successive 1-to-0 programming of the same flash memory location,
+(ie it implements the use `embedded_storage::nor_flash` traits `ReadNorFlash`, `NorFlash`, and `MultiwriteNorFlash`)
 and the flash ROM can be memory-mapped for reading.
 
 Microcontrollers that support this include:

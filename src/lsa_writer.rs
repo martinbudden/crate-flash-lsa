@@ -21,7 +21,7 @@ where
     F: FlashStorage,
 {
     /// A flash sector is the minimum erasable unit.
-    pub const SECTOR_SIZE: usize = F::SECTOR_SIZE;
+    pub const SECTOR_SIZE: usize = F::ERASE_SIZE;
 
     /// Maximum size of a record's payload.
     pub const MAX_PAYLOAD_SIZE: usize = VariableU14::MAX_2_BYTE_VALUE as usize;
@@ -270,10 +270,11 @@ mod test_traits {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    const STD_PAGE_SIZE: usize = 256;
     const PAGE_SIZE: usize = STD_PAGE_SIZE;
     const SECTOR_SIZE: usize = 0x1000;
     const TEST_FLASH_SIZE: usize = SECTOR_SIZE * 4;
-    use crate::flash_storage_std::{STD_PAGE_SIZE, StdFlash};
+    use crate::flash_storage_std::StdFlash;
 
     use super::*;
 

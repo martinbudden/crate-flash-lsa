@@ -1388,6 +1388,7 @@ dependencies = [
  "embassy-rp",
  "embassy-stm32",
  "embedded-sdmmc",
+ "embedded-storage",
  "env_filter",
  "esp-hal",
  "log",

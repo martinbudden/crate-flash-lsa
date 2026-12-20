@@ -65,6 +65,7 @@
         "msrv",
         "msvc",
         "multiversion",
+        "Multiwrite",
         "nmagic",
         "nocapture",
         "objc",
