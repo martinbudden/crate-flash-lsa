@@ -14,8 +14,6 @@ where
     F: FlashStorage,
 {
     pub(crate) flash: F,
-    /// The offset of the flash bank from the start of the flash memory.
-    pub(crate) bank_start: usize,
 }
 
 impl<F> LsaWriter<F>
@@ -36,14 +34,7 @@ where
     /// Constructor.
     #[must_use]
     pub fn new(flash: F) -> Self {
-        Self { flash, bank_start: 0 }
-    }
-
-    /// Set the `bank_start` of a newly constructed `LsaWriter`.
-    #[must_use]
-    pub fn with_bank(mut self, bank_start: usize) -> Self {
-        self.bank_start = bank_start;
-        self
+        Self { flash }
     }
 }
 

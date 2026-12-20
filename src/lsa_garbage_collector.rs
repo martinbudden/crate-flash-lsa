@@ -54,10 +54,10 @@ where
         page_buffer[2] = (LsaReader::SENTINEL_PAYLOAD_SIZE_U8 + 1) | LsaReader::USE_CRC;
         page_buffer[3..8].fill(ERASED_BYTE);
 
-        let mut dst_flash_offset = dst.bank_start;
+        let mut dst_flash_offset = 0;
         let mut dst_cursor = LsaReader::SENTINEL_RECORD_SIZE;
 
-        let dst_max_offset = dst.bank_start.checked_add(dst.flash.log().len()).ok_or(LsaError::FlashMemoryFull)?;
+        let dst_max_offset = dst.flash.log().len();
 
         // Skip the existing sentinel.
         let mut src_cursor = 0;
@@ -157,7 +157,7 @@ where
         page_buffer[4..8].copy_from_slice(&new_generation_bytes);
         dst.write_page(0, &page_buffer)?;
 
-        Ok(dst_flash_offset - dst.bank_start)
+        Ok(dst_flash_offset)
     }
 }
 

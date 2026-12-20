@@ -266,10 +266,12 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::super::VariableU14;
     use super::*;
+    const SECTOR_SIZE: usize = 0x1000;
+    const FLASH_SIZE: usize = SECTOR_SIZE * 2;
 
     /// Test Helper: Directly packs a KLV record into our 4096-byte emulated flash array.
     /// Returns the updated write cursor position.
-    fn pack_record_crc(flash: &mut [u8; 4096], cursor: usize, key: u16, payload: &[u8], crc: bool) -> usize {
+    fn pack_record_crc(flash: &mut [u8; FLASH_SIZE], cursor: usize, key: u16, payload: &[u8], crc: bool) -> usize {
         let mut idx = cursor;
 
         // Write Key Header
@@ -309,17 +311,17 @@ mod tests {
         idx // Return next available slot address
     }
 
-    fn pack_record(flash: &mut [u8; 4096], cursor: usize, key: u16, payload: &[u8]) -> usize {
+    fn pack_record(flash: &mut [u8; FLASH_SIZE], cursor: usize, key: u16, payload: &[u8]) -> usize {
         pack_record_crc(flash, cursor, key, payload, false)
     }
 
-    fn pack_record_with_crc(flash: &mut [u8; 4096], cursor: usize, key: u16, payload: &[u8]) -> usize {
+    fn pack_record_with_crc(flash: &mut [u8; FLASH_SIZE], cursor: usize, key: u16, payload: &[u8]) -> usize {
         pack_record_crc(flash, cursor, key, payload, true)
     }
 
     #[test]
     fn test_pack_record() {
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         let payload = b"ABCDE";
 
         let cursor = 0;
@@ -340,7 +342,7 @@ mod tests {
 
     #[test]
     fn test_pack_record_with_crc() {
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         let payload = b"ABCDE";
 
         let cursor = 0;
@@ -366,7 +368,7 @@ mod tests {
     #[test]
     fn test_find_record_by_key_should_find_first_record_when_key_matches() {
         // Arrange: Emulate pristine flash (all 0xFF bytes)
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         let payload = b"ABCDEF";
 
         let mut cursor = 0;
@@ -376,7 +378,8 @@ mod tests {
 
         _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"other_unrelated_data");
 
-        let result = RecordHeader::from_log_cursor(&flash, 0);
+        let log = &flash;
+        let result = RecordHeader::from_log_cursor(log, 0);
         assert!(result.is_ok());
         if let Ok(hdr) = result {
             assert_eq!(0x8001, hdr.key);
@@ -384,7 +387,7 @@ mod tests {
             assert_eq!(1, hdr.l_size);
             assert_eq!(6, hdr.payload_size);
         }
-        let result = RecordHeader::from_log_cursor(&flash, 8);
+        let result = RecordHeader::from_log_cursor(log, 8);
         assert!(result.is_ok());
         if let Ok(hdr) = result {
             assert_eq!(0x8002, hdr.key);
@@ -393,7 +396,7 @@ mod tests {
             assert_eq!(20, hdr.payload_size);
         }
 
-        let result = LsaReader::read_record_by_walking_log(&flash, 0x0001);
+        let result = LsaReader::read_record_by_walking_log(log, 0x0001);
 
         assert!(result.is_ok());
         if let Ok(option) = result {
@@ -411,15 +414,40 @@ mod tests {
 
     #[test]
     fn test_read_record() {
-        // Arrange: Emulate pristine flash (all 0xFF bytes)
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         let expected_payload = b"sensor_abc_data";
 
         let mut cursor = 0;
         cursor = pack_record(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, expected_payload);
         _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"other_unrelated_data");
 
-        let lsa_reader = LsaReader::new(&flash);
+        let log = &flash;
+        let lsa_reader = LsaReader::new(log);
+
+        let result = lsa_reader.read_record(0x0001);
+
+        // Assert
+        assert!(result.is_ok());
+        if let Ok(option) = result {
+            assert!(option.is_some());
+            if let Some(record) = option {
+                assert_eq!(record.key, 0x0001);
+                assert_eq!(record.value, expected_payload);
+            }
+        }
+    }
+
+    #[test]
+    fn test_read_record_offset() {
+        let mut flash = [0xFFu8; FLASH_SIZE];
+        let expected_payload = b"sensor_abc_data";
+
+        let mut cursor = SECTOR_SIZE;
+        cursor = pack_record(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, expected_payload);
+        _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"other_unrelated_data");
+
+        let log = &flash[SECTOR_SIZE..];
+        let lsa_reader = LsaReader::new(log);
 
         let result = lsa_reader.read_record(0x0001);
 
@@ -436,12 +464,13 @@ mod tests {
 
     #[test]
     fn test_read_next_record_with_crc() {
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
 
         _ = pack_record_with_crc(&mut flash, 0, 0x0001 | Key::LIVE_BIT_MASK, b"ABCDE");
         assert_eq!(flash[0..8], [0x81, 0x86, 0xCC, b'A', b'B', b'C', b'D', b'E'],);
 
-        let reader = LsaReader::new(&flash);
+        let log = &flash;
+        let reader = LsaReader::new(log);
 
         let result = reader.read_first_record();
         assert!(result.is_ok());
@@ -457,7 +486,7 @@ mod tests {
     #[test]
     fn test_find_record_by_key_should_find_subsequent_record_in_log() {
         // Arrange
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         let expected_payload = b"target_system_config";
 
         let mut cursor = 0;
@@ -465,7 +494,8 @@ mod tests {
         cursor = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, expected_payload);
         _ = pack_record(&mut flash, cursor, 0x0003 | Key::LIVE_BIT_MASK, b"trailing_telemetry");
 
-        let result = LsaReader::read_record_by_walking_log(&flash, 0x0002);
+        let log = &flash;
+        let result = LsaReader::read_record_by_walking_log(log, 0x0002);
 
         assert!(result.is_ok());
         if let Ok(option) = result {
@@ -483,11 +513,12 @@ mod tests {
     #[test]
     fn test_find_record_by_key_should_handle_empty_payload_records() {
         // Arrange
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         _ = pack_record(&mut flash, 0, 0x0005 | Key::LIVE_BIT_MASK, b"");
 
         // Act
-        let result = LsaReader::read_record_by_walking_log(&flash, 0x0005);
+        let log = &flash;
+        let result = LsaReader::read_record_by_walking_log(log, 0x0005);
 
         // Assert
         assert!(result.is_ok());
@@ -502,7 +533,7 @@ mod tests {
     #[test]
     fn test_find_record_by_key_should_skip_overwritten_records_with_top_bit_zero() {
         // Arrange
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         let mut cursor = 0;
 
         // 0x0001 represents key 1 with the top bit flipped to 0 (Stale/Deleted status)
@@ -510,7 +541,8 @@ mod tests {
         _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"valid_unrelated_data");
 
         // Act: Try searching for key 1
-        let result = LsaReader::read_record_by_walking_log(&flash, 0x0001);
+        let log = &flash;
+        let result = LsaReader::read_record_by_walking_log(log, 0x0001);
 
         // Assert: It should return Ok(None) because the live instance does not exist
         assert_eq!(result, Ok(None));
@@ -519,7 +551,7 @@ mod tests {
     #[test]
     fn test_find_record_by_key_should_stop_early_at_unprogrammed_erased_space() {
         // Arrange
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         let mut cursor = 0;
         cursor = pack_record(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, b"valid_prefix");
 
@@ -529,7 +561,8 @@ mod tests {
         _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"unreachable_data");
 
         // Act
-        let result = LsaReader::read_record_by_walking_log(&flash, 0x0002);
+        let log = &flash;
+        let result = LsaReader::read_record_by_walking_log(log, 0x0002);
 
         // Assert: Stumbles upon the 0xFFFF token from the gap and exits loops smoothly
         assert_eq!(result, Ok(None));
@@ -541,22 +574,23 @@ mod tests {
 
     #[test]
     fn test_find_record_by_key_should_return_corrupted_header_when_truncated() {
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
         // Populate just 2 random bytes at index 0 rather than a valid 4-byte header
         flash[0] = 0x80;
         flash[1] = 0x01;
 
         /*#[allow(clippy::panic)]
-        let Ok(hdr) = RecordHeader::from_log_cursor(&flash, 0) else {
+        let Ok(hdr) = RecordHeader::from_log_cursor(log, 0) else {
             panic!("aa");
         };
         assert_eq!(0x8001, hdr.key);
         assert_eq!(3, hdr.kl_size);
         assert_eq!(255, hdr.payload_size);*/
-        let _hdr = RecordHeader::from_log_cursor(&flash, 0);
+        let log = &flash;
+        let _hdr = RecordHeader::from_log_cursor(log, 0);
         //assert_eq!(LsaError::ReadPayloadLengthOutOfRange, hdr);
 
-        let _result = LsaReader::read_record_by_walking_log(&flash, 0x0001);
+        let _result = LsaReader::read_record_by_walking_log(log, 0x0001);
 
         //assert_eq!(result, Err(LsaError::ReadPayloadLengthOutOfRange));
     }
@@ -565,7 +599,8 @@ mod tests {
     fn test_truncated_key_returns_error() {
         let flash = [0x40u8];
 
-        let result = RecordHeader::from_log_cursor(&flash, 0);
+        let log = &flash;
+        let result = RecordHeader::from_log_cursor(log, 0);
 
         assert_eq!(result, Err(LsaError::ReadPastEndOfLog));
     }
@@ -573,20 +608,23 @@ mod tests {
     fn test_truncated_length_returns_error() {
         let flash = [0x40, 0x01];
 
-        let result = RecordHeader::from_log_cursor(&flash, 0);
+        let log = &flash;
+        let result = RecordHeader::from_log_cursor(log, 0);
 
         assert_eq!(result, Err(LsaError::ReadPastEndOfLog));
     }
     #[test]
     fn test_read_next_record_returns_correct_payload() {
-        let mut flash = [0xFFu8; 4096];
+        const LOG_OFFSET:usize = SECTOR_SIZE;
+        let mut flash = [0xFFu8; FLASH_SIZE];
 
-        let mut cursor = 0;
+        let mut cursor = LOG_OFFSET;
         cursor = pack_record(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, b"first");
 
         _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"second");
 
-        let reader = LsaReader::new(&flash);
+        let log = &flash[LOG_OFFSET..];
+        let reader = LsaReader::new(log);
 
         let first = reader.read_first_record().unwrap().unwrap();
 
@@ -607,14 +645,15 @@ mod tests {
         flash[1] = 6;
         flash[2..8].copy_from_slice(b"ABCDEF");
 
-        let result = LsaReader::read_record_by_walking_log(&flash, 1);
+        let log = &flash;
+        let result = LsaReader::read_record_by_walking_log(log, 1);
 
         assert_eq!(result.unwrap().unwrap().value, b"ABCDEF");
     }
     #[test]
     fn test_read_past_end_of_log() {
         // Arrange
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
 
         let key = 0x1234;
         // Manually build a header that claims a 128-byte length
@@ -636,17 +675,18 @@ mod tests {
 
     #[test]
     fn test_generation() {
-        let mut flash = [0xFFu8; 4096];
+        let mut flash = [0xFFu8; FLASH_SIZE];
 
         flash[..8].copy_from_slice(&[0xFF, 0xFE, 0x85, 0x75, 0x01, 0x02, 0x03, 0x04]);
-        let result = LsaReader::read_record_by_walking_log(&flash, Key::SENTINEL & Key::ID_MASK);
+        let log = &flash;
+        let result = LsaReader::read_record_by_walking_log(log, Key::SENTINEL & Key::ID_MASK);
 
         // not allowed to read sentinel record.
         assert!(result.is_err());
 
         assert_eq!([0xFF, 0xFE, 0x85, 0x75, 0x01, 0x02, 0x03, 0x04], flash[0..8]);
 
-        let option = LsaReader::read_sentinel_generation(&flash);
+        let option = LsaReader::read_sentinel_generation(log);
         assert!(option.is_some());
         if let Some(generation) = option {
             assert_eq!(0x0102_0304, generation);
