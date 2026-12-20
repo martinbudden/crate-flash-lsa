@@ -127,20 +127,6 @@ impl VariableU14 {
         let decoded_with_flag = if flag { decoded | Self::RESERVED_FLAG_U16 } else { decoded };
         if decoded <= Self::MAX_2_BYTE_VALUE { Ok(decoded_with_flag) } else { Err(VariableU14Error::OutOfRange) }
     }
-    /*/// Decodes a value and extracts the caller-reserved flag (bit 7).
-    /// Returns `(decoded_value, reserved_flag, bytes_consumed)`.
-    /// The reserved flag is extracted from the first byte and does not affect the decoded value.
-    ///
-    /// # Errors
-    /// Returns the same errors as `decode()`.
-    #[inline]
-    pub fn decode_with_flag(value: &[u8]) -> Result<(u16, bool, usize), VariableU14Error> {
-        let first = *value.first().ok_or(VariableU14Error::EmptySlice)?;
-        let flag = (first & Self::RESERVED_FLAG_U8) != 0;
-        let (decoded, consumed) = Self::decode(value)?;
-
-        Ok((decoded, flag, consumed))
-    }*/
 }
 
 /// Errors for encoding and decoding `VariableU16`.

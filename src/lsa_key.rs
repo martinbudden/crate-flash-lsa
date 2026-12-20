@@ -1,4 +1,4 @@
-use super::{LsaError, VariableU14};
+use super::{CrcDvbS2, LsaError, VariableU14};
 
 /// Record key.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -49,14 +49,12 @@ impl Key {
 pub struct RecordHeader {
     /// Record key.
     pub key: u16,
-    /// Size of record payload data, excluding the CRC byte if there was one.
-    pub payload_data_size: usize,
-    /// Size of key field.
-    pub k_size: usize,
-    /// Size of length field.
-    pub l_size: usize,
-    /// Size of crc field (0 if no crc).
-    pub c_size: usize,
+    /// Start of the payload data, ie after the CRC byte if there was one.
+    pub payload_data_start: usize,
+    /// End of the payload data.
+    pub payload_data_end: usize,
+    /// True if either record had no CRC, or CRC is correct.
+    pub crc_ok: bool,
 }
 
 impl RecordHeader {
@@ -85,8 +83,14 @@ impl RecordHeader {
     #[inline]
     #[must_use]
     pub fn key_size_unchecked(key: u16) -> usize {
-        const MASK: u16 = !VariableU14::RESERVED_FLAG_U16;
-        VariableU14::encoded_size_unchecked((key & MASK) as usize)
+        VariableU14::encoded_size_unchecked(usize::from(key & VariableU14::UNRESERVED_MASK_U16))
+    }
+
+    /// The number of bytes required to store the key.
+    /// # Errors
+    #[inline]
+    pub fn key_size(key: u16) -> Result<usize, LsaError> {
+        VariableU14::encoded_size_u16(key & VariableU14::UNRESERVED_MASK_U16).map_err(|()| LsaError::InvalidRecordKey)
     }
 
     /// # Errors
@@ -117,7 +121,7 @@ impl RecordHeader {
     /// # Errors
     /// Returns error if the log is shorter than the header.
     #[inline]
-    pub fn from_log_cursor(log: &[u8], cursor: usize) -> Result<Self, LsaError> {
+    pub fn read_header(log: &[u8], cursor: usize) -> Result<Self, LsaError> {
         // We need at least 2 bytes, one for the key and one for the length
         let check_end = cursor.checked_add(2).ok_or(LsaError::OffsetOverflow)?;
         if check_end > log.len() {
@@ -126,7 +130,7 @@ impl RecordHeader {
 
         // Stop early if we hit erased flash at the end of the log
         if log[cursor] == Key::ERASED_FLASH_BYTE && log[cursor + 1] == Key::ERASED_FLASH_BYTE {
-            return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_data_size: 0, k_size: 2, l_size: 1, c_size: 0 });
+            return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_data_start: 0, payload_data_end: 0, crc_ok: false });
         }
 
         let (key, k_size) = RecordHeader::key_decode(log, cursor).map_err(|_| LsaError::InvalidRecordKey)?;
@@ -140,14 +144,15 @@ impl RecordHeader {
         // Determine size of length field.
         let l_size = Self::l_size(log[l_offset]);
 
-        let payload_offset = l_offset.checked_add(l_size).ok_or(LsaError::OffsetOverflow)?;
-        if payload_offset > log.len() {
+        // Offset of the payload, including the CRC byte if there is one
+        let crc_offset = l_offset.checked_add(l_size).ok_or(LsaError::OffsetOverflow)?;
+        if crc_offset > log.len() {
             return Err(LsaError::ReadPastEndOfLog);
         }
 
         // Decode payload size. This includes the CRC byte, if there is one.
         let (payload_size, payload_l_size) =
-            VariableU14::decode(&log[l_offset..payload_offset]).map_err(|_| LsaError::ReadPayloadLengthOutOfRange)?;
+            VariableU14::decode(&log[l_offset..crc_offset]).map_err(|_| LsaError::ReadPayloadLengthOutOfRange)?;
         if payload_l_size != l_size {
             return Err(LsaError::CorruptedHeader);
         }
@@ -155,10 +160,22 @@ impl RecordHeader {
         // Clear the reserved bit.
         let payload_size = payload_size & VariableU14::UNRESERVED_MASK_U16;
 
-        // Return the length of the payload_data, which excludes the CRC byte, if there was one.
+        let payload_data_start = crc_offset + c_size;
+        // The length of the payload_data, which excludes the CRC byte, if there was one.
         let payload_data_size = usize::from(payload_size) - c_size;
+        let payload_data_end = payload_data_start + payload_data_size;
+        if payload_data_end > log.len() {
+            return Err(LsaError::TruncatedPayload);
+        }
+        let crc_ok = if c_size == 0 {
+            true
+        } else {
+            let received_crc = log[crc_offset];
+            let calculated_crc = CrcDvbS2::calculate(&log[payload_data_start..payload_data_end]);
+            received_crc == calculated_crc
+        };
 
-        Ok(Self { key, payload_data_size, k_size, l_size, c_size })
+        Ok(Self { key, payload_data_start, payload_data_end, crc_ok })
     }
 }
 

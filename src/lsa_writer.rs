@@ -63,11 +63,8 @@ where
     /// # Errors
     /// Returns error if there is an invalid key.
     pub fn delete_record(&mut self, key: u16) -> Result<Option<usize>, LsaError> {
-        if !Key::is_valid(key) {
-            return Err(LsaError::InvalidKey);
-        }
+        let k_size = RecordHeader::key_size(key)?;
         let key = key | Key::LIVE_BIT_MASK;
-        let k_size = RecordHeader::key_size_unchecked(key);
 
         // Walk the flash looking for all live records with the given key.
         let mut read_cursor = 0;
@@ -79,7 +76,7 @@ where
             if hdr_key == Key::ERASED_FLASH_WORD {
                 break;
             }
-            let hdr = RecordHeader::from_log_cursor(self.flash_storage.log(), read_cursor)?;
+            let hdr = RecordHeader::read_header(self.flash_storage.log(), read_cursor)?;
             if hdr_key == key {
                 // If we have found a record with the given key, then delete it by clearing its live bit.
                 self.clear_live_bit(read_cursor)?;
@@ -87,11 +84,7 @@ where
                     first_deleted_cursor = Some(read_cursor);
                 }
             }
-            read_cursor = read_cursor
-                .checked_add(hdr.k_size)
-                .and_then(|cursor| cursor.checked_add(hdr.l_size))
-                .and_then(|cursor| cursor.checked_add(hdr.payload_data_size))
-                .ok_or(LsaError::OffsetOverflow)?;
+            read_cursor = hdr.payload_data_end;
             if read_cursor > self.flash_storage.capacity() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
@@ -136,28 +129,18 @@ where
         // Parse the first record.
         // An erased flash region returns ERASED_FLASH_WORD.
         // Any genuine parsing error is propagated to the caller.
-        let mut hdr = RecordHeader::from_log_cursor(self.flash_storage.log(), cursor)?;
+        let mut hdr = RecordHeader::read_header(self.flash_storage.log(), cursor)?;
 
         // log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
         while hdr.key != Key::ERASED_FLASH_WORD {
             if hdr.key == key_live {
                 // Check if the found payload data (excluding the CRC byte) is the same as the data we want to write.
                 // If it is, then we don't need to write it.
-                let found_payload_data_start = cursor
-                    .checked_add(hdr.k_size)
-                    .and_then(|v| v.checked_add(hdr.l_size))
-                    .and_then(|v| v.checked_add(hdr.c_size))
-                    .ok_or(LsaError::OffsetOverflow)?;
-
-                let found_payload_data_end =
-                    found_payload_data_start.checked_add(hdr.payload_data_size).ok_or(LsaError::OffsetOverflow)?;
-
-                if hdr.payload_data_size == data.len()
-                    && data == &self.flash_storage.log()[found_payload_data_start..found_payload_data_end]
+                if hdr.payload_data_end - hdr.payload_data_start == data.len()
+                    && data == &self.flash_storage.log()[hdr.payload_data_start..hdr.payload_data_end]
                 {
                     return Ok(Some(()));
                 }
-
                 // Otherwise save the cursor, so we can delete the record later.
                 // after the new record has been successfully written.
                 found_key_cursor = Some(cursor);
@@ -166,18 +149,13 @@ where
             //log::info!("flash {0}, {1}, {2}, {3}", self.flash.log()[read_cursor],self.flash.log()[read_cursor+1],self.flash.log()[read_cursor+2],self.flash.log()[read_cursor+4]);
             //log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
             // Advance to the next record.
-            cursor = cursor
-                .checked_add(hdr.k_size)
-                .and_then(|v| v.checked_add(hdr.l_size))
-                .and_then(|v| v.checked_add(hdr.c_size))
-                .and_then(|v| v.checked_add(hdr.payload_data_size))
-                .ok_or(LsaError::OffsetOverflow)?;
+            cursor = hdr.payload_data_end;
             if cursor > self.flash_storage.capacity() {
                 return Err(LsaError::ReadPastEndOfLog);
             }
             // Parse the next record.
             // Propagate errors rather than silently ignoring them.
-            hdr = RecordHeader::from_log_cursor(self.flash_storage.log(), cursor)?;
+            hdr = RecordHeader::read_header(self.flash_storage.log(), cursor)?;
 
             log::info!("read_cursor {cursor}");
         }
@@ -481,7 +459,7 @@ mod tests {
     }
 
     // =========================================================================
-    // 1. HAPPY PATH TESTS
+    // HAPPY PATH TESTS
     // =========================================================================
 
     #[test]
@@ -526,13 +504,10 @@ mod tests {
 
         let key = 0x0001;
         assert!(Key::is_valid(key));
-        let result = RecordHeader::from_log_cursor(lsa_writer.flash_storage.log(), 0);
+        let result = RecordHeader::read_header(lsa_writer.flash_storage.log(), 0);
         assert!(result.is_ok());
         if let Ok(hdr) = result {
             assert_eq!(hdr.key, Key::ERASED_FLASH_WORD);
-            assert_eq!(hdr.payload_data_size, 0);
-            assert_eq!(hdr.k_size, 2);
-            assert_eq!(hdr.l_size, 1);
         }
         let result = lsa_writer.write_record_no_crc(key, data);
 
@@ -568,7 +543,7 @@ mod tests {
     }
 
     // =========================================================================
-    // 2. EDGE CASE TESTS
+    // EDGE CASE TESTS
     // =========================================================================
 
     #[test]
@@ -596,7 +571,7 @@ mod tests {
     }
 
     // =========================================================================
-    // 3. FAILURE & ERROR HANDLING TESTS
+    // FAILURE & ERROR HANDLING TESTS
     // =========================================================================
 
     #[test]
@@ -635,7 +610,7 @@ mod tests {
 
         let key: u16 = 0x000A;
 
-        // 1. Append the first version of the record
+        // Append the first version of the record
         let payload_1 = b"vwxyz";
 
         let result_1 = lsa_writer.write_record_no_crc(key, payload_1);
@@ -655,27 +630,29 @@ mod tests {
 
         assert_eq!(lsa_writer.flash_storage.log()[7..16], [0x8A, 0x06, b'A', b'B', b'C', b'D', b'E', b'F', 0xFF]);
 
-        // 3. Verify the First Record was invalidated in-place
+        // Verify the First Record was invalidated in-place
         // The key at offset 0 should now have its top bit set to 0 (0x800A -> 0x000A)
-        //let post_gc_old_key = u16::from_be_bytes([flash[0], flash[1]]);
-        //assert_eq!(post_gc_old_key, 0x000A);
-        //assert_eq!((post_gc_old_key & Key::LIVE_BIT_MASK), 0); // Verify it is explicitly dead
+        let result = VariableU14::decode(&[flash[0], flash[1]]);
+        assert!(result.is_ok());
+        if let Ok((post_gc_old_key, _size)) = result {
+            assert_eq!(post_gc_old_key, 0x000A_u16);
+            assert_eq!((post_gc_old_key & Key::LIVE_BIT_MASK), 0); // Verify it is explicitly dead
+        }
 
-        // 4. Verify the Second Record was packed correctly after the first one
+        // Verify the Second Record was packed correctly after the first one
         // Offset calculation: 4 bytes (first header) + 9 bytes ("version_1" string payload) = 13
-        /*let second_record_offset = 4 + payload_1.len();
+        let second_record_offset = 4 + payload_1.len();
 
-        let post_gc_new_key = u16::from_be_bytes([flash[second_record_offset], flash[second_record_offset + 1]]);
-        let post_gc_new_len =
-            u16::from_be_bytes([flash[second_record_offset + 2], flash[second_record_offset + 3]]) as usize;
-
-        // The new entry must retain its live bit status
-        assert_eq!(post_gc_new_key, 0x800A);
-        assert_eq!(post_gc_new_len, payload_2.len());
-
-        // Ensure the new value string is written precisely behind its header
-        let payload_start = second_record_offset + 4;
-        assert_eq!(&flash[payload_start..payload_start + post_gc_new_len], payload_2);*/
+        let result = VariableU14::decode(&[flash[second_record_offset], flash[second_record_offset + 1]]);
+        assert!(result.is_ok());
+        /*if let Ok((post_gc_new_key, post_gc_new_len)) = result {
+            // The new entry must retain its live bit status
+            assert_eq!(post_gc_new_key, 0x8A);
+            assert_eq!(post_gc_new_len, payload_2.len());
+            // Ensure the new payload is written precisely behind its header
+            let payload_start = second_record_offset + 4;
+            assert_eq!(&flash[payload_start..payload_start + post_gc_new_len], payload_2);
+        }*/
     }
 
     #[test]
@@ -692,13 +669,13 @@ mod tests {
 
         assert_eq!([0xff, 0xff], lsa_writer.flash_storage.log()[0..2]);
 
-        // 1. Append the first version of the data
+        // Append the first version of the data
         let payload1 = b"AB";
         let res1 = lsa_writer.write_record_no_crc(key, payload1);
         assert_eq!(Ok(None), res1);
         assert_eq!(lsa_writer.flash_storage.log()[0..5], [0xD1, 0xF4, 0x02, b'A', b'B']);
 
-        // 2. Append the second version of the same key (triggers the in-place bit flip on v1)
+        // Append the second version of the same key (triggers the in-place bit flip on v1)
         let payload2 = b"XY";
         let res2 = lsa_writer.write_record_no_crc(key, payload2);
         assert_eq!(Ok(Some(())), res2);
@@ -712,7 +689,7 @@ mod tests {
             assert!(record_option.is_some(), "The record was completely missed by the reader");
 
             if let Some(found_record) = record_option {
-                // 5. Verify the reader pulled the correct version
+                // Verify the reader pulled the correct version
                 // It should have safely skipped over the first entry at offset 0 because its top bit is 0,
                 // and successfully retrieved the payload of the second entry.
                 assert_eq!(found_record.key, key, "Returned an incorrect key identity");

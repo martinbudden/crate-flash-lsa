@@ -47,34 +47,18 @@ impl LsaReader<'_> {
         }
         let mut cursor = cursor;
         loop {
-            let hdr = RecordHeader::from_log_cursor(self.log, cursor)?;
+            let hdr = RecordHeader::read_header(self.log, cursor)?;
             if hdr.key == Key::ERASED_FLASH_WORD {
                 return Ok(None);
             }
-
-            let crc_offset = cursor
-                .checked_add(hdr.k_size)
-                .and_then(|v| v.checked_add(hdr.l_size))
-                .ok_or(LsaError::OffsetOverflow)?;
-
-            let payload_data_start = crc_offset.checked_add(hdr.c_size).ok_or(LsaError::OffsetOverflow)?;
-            let payload_data_end = payload_data_start.checked_add(hdr.payload_data_size).ok_or(LsaError::OffsetOverflow)?;
-            if payload_data_end > self.log.len() {
-                return Err(LsaError::TruncatedPayload);
+            if hdr.key_is_live() && hdr.key != Key::SENTINEL && hdr.crc_ok {
+                let record = KlvRecord {
+                    key: hdr.key & Key::ID_MASK,
+                    value: &self.log[hdr.payload_data_start..hdr.payload_data_end],
+                };
+                return Ok(Some((record, hdr.payload_data_end)));
             }
-
-            if hdr.key_is_live() && hdr.key != Key::SENTINEL {
-                if hdr.c_size != 0 {
-                    let received_crc = self.log[crc_offset];
-                    let calculated_crc = CrcDvbS2::calculate(&self.log[payload_data_start..payload_data_end]);
-                    if received_crc != calculated_crc {
-                        return Err(LsaError::CrcCheckFailed);
-                    }
-                }
-                let record = KlvRecord { key: hdr.key & Key::ID_MASK, value: &self.log[payload_data_start..payload_data_end] };
-                return Ok(Some((record, payload_data_end)));
-            }
-            cursor = payload_data_end;
+            cursor = hdr.payload_data_end;
         }
     }
 
@@ -99,44 +83,27 @@ impl LsaReader<'_> {
         // Walk the log until it runs out of data
         let mut cursor = 0;
         while cursor < log.len() {
-            let hdr = RecordHeader::from_log_cursor(log, cursor)?;
+            let hdr = RecordHeader::read_header(log, cursor)?;
             // Stop at unwritten flash, retaining any record already found.
             if hdr.key == Key::ERASED_FLASH_WORD {
                 break;
             }
-            let crc_offset = cursor
-                .checked_add(hdr.k_size)
-                .and_then(|v| v.checked_add(hdr.l_size))
-                .ok_or(LsaError::OffsetOverflow)?;
-
-            let payload_start = crc_offset.checked_add(hdr.c_size).ok_or(LsaError::OffsetOverflow)?;
-            let payload_end = payload_start.checked_add(hdr.payload_data_size).ok_or(LsaError::OffsetOverflow)?;
-            if payload_end > log.len() {
-                return Err(LsaError::TruncatedPayload);
-            }
             // Skip the sentinel record
             if hdr.key == Key::SENTINEL {
-                cursor = payload_end;
+                cursor = hdr.payload_data_end;
                 continue;
             }
             // Check if this is the record we are looking for.
-            if hdr.key == key {
-                if hdr.c_size != 0 {
-                    let received_crc = log[crc_offset];
-                    let calculated_crc = CrcDvbS2::calculate(&log[payload_start..payload_end]);
-                    if received_crc != calculated_crc {
-                        return Err(LsaError::CrcCheckFailed);
-                    }
-                }
+            if hdr.key == key && hdr.crc_ok {
                 found_record = Some(KlvRecord {
-                    key: hdr.key & Key::ID_MASK,             // strip away the live bit
-                    value: &log[payload_start..payload_end], // slice out the payload
+                    key: hdr.key & Key::ID_MASK,                               // strip away the live bit
+                    value: &log[hdr.payload_data_start..hdr.payload_data_end], // slice out the payload
                 });
                 // We can't just return with the found record, since if a delete failed half way through,
                 // there may be another record with the same key, which would supersede this record.
             }
             // Advance to the next record.
-            cursor = payload_end;
+            cursor = hdr.payload_data_end;
         }
 
         Ok(found_record)
@@ -144,23 +111,22 @@ impl LsaReader<'_> {
 
     /// Helper to parse the generation counter from the first record if it matches the sentinel.
     #[must_use]
-    pub fn read_sentinel_generation(bank_slice: &[u8]) -> Option<u32> {
-        if bank_slice.len() < Self::SENTINEL_RECORD_SIZE {
+    pub fn read_sentinel_generation(log: &[u8]) -> Option<u32> {
+        if log.len() < Self::SENTINEL_RECORD_SIZE {
             return None;
         }
 
         // The first two bytes are the key.
-        let key = u16::from_be_bytes([bank_slice[0], bank_slice[1]]);
+        let key = u16::from_be_bytes([log[0], log[1]]);
         // The next byte is the length, which is always 5 for a sentinel record.
-        let payload_size = (bank_slice[2] & !Self::USE_CRC) as usize;
+        let payload_size = usize::from(log[2] & !Self::USE_CRC);
 
         // Is it our sentinel key live and does it contain a 4-byte payload with the correct CRC?
         if key == Key::SENTINEL && payload_size == Self::SENTINEL_PAYLOAD_SIZE + 1 {
-            // The next 4 bytes are the generation.
-            // The final byte is filler, so the sentinel record is 8 bytes long.
-            let crc = CrcDvbS2::calculate(&bank_slice[4..8]);
-            if crc == bank_slice[3] {
-                let generation = u32::from_be_bytes([bank_slice[4], bank_slice[5], bank_slice[6], bank_slice[7]]);
+            // Byte-3 is the CRC and the next 4 bytes are the generation.
+            let crc = CrcDvbS2::calculate(&log[4..8]);
+            if crc == log[3] {
+                let generation = u32::from_be_bytes([log[4], log[5], log[6], log[7]]);
                 return Some(generation);
             }
         }
@@ -244,6 +210,7 @@ pub enum LsaError {
     FlashUnaligned,
     FlashInvalidCore,
     FlashError,
+    InvalidFlashStorage,
 }
 
 #[cfg(test)]
@@ -362,7 +329,7 @@ mod tests {
     }
 
     // =========================================================================
-    // 1. HAPPY PATH TESTS
+    // HAPPY PATH TESTS
     // =========================================================================
 
     #[test]
@@ -379,21 +346,17 @@ mod tests {
         _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"other_unrelated_data");
 
         let log = &flash;
-        let result = RecordHeader::from_log_cursor(log, 0);
+        let result = RecordHeader::read_header(log, 0);
         assert!(result.is_ok());
         if let Ok(hdr) = result {
             assert_eq!(0x8001, hdr.key);
-            assert_eq!(1, hdr.k_size);
-            assert_eq!(1, hdr.l_size);
-            assert_eq!(6, hdr.payload_data_size);
+            assert_eq!(6, hdr.payload_data_end - hdr.payload_data_start);
         }
-        let result = RecordHeader::from_log_cursor(log, 8);
+        let result = RecordHeader::read_header(log, 8);
         assert!(result.is_ok());
         if let Ok(hdr) = result {
             assert_eq!(0x8002, hdr.key);
-            assert_eq!(1, hdr.k_size);
-            assert_eq!(1, hdr.l_size);
-            assert_eq!(20, hdr.payload_data_size);
+            assert_eq!(20, hdr.payload_data_end - hdr.payload_data_start);
         }
 
         let result = LsaReader::read_record_by_walking_log(log, 0x0001);
@@ -507,7 +470,7 @@ mod tests {
     }
 
     // =========================================================================
-    // 2. EDGE CASE TESTS
+    // EDGE CASE TESTS
     // =========================================================================
 
     #[test]
@@ -569,7 +532,7 @@ mod tests {
     }
 
     // =========================================================================
-    // 3. FAILURE & ERROR HANDLING TESTS
+    // FAILURE & ERROR HANDLING TESTS
     // =========================================================================
 
     #[test]
@@ -587,7 +550,7 @@ mod tests {
         assert_eq!(3, hdr.kl_size);
         assert_eq!(255, hdr.payload_size);*/
         let log = &flash;
-        let _hdr = RecordHeader::from_log_cursor(log, 0);
+        let _hdr = RecordHeader::read_header(log, 0);
         //assert_eq!(LsaError::ReadPayloadLengthOutOfRange, hdr);
 
         let _result = LsaReader::read_record_by_walking_log(log, 0x0001);
@@ -600,7 +563,7 @@ mod tests {
         let flash = [0x40u8];
 
         let log = &flash;
-        let result = RecordHeader::from_log_cursor(log, 0);
+        let result = RecordHeader::read_header(log, 0);
 
         assert_eq!(result, Err(LsaError::ReadPastEndOfLog));
     }
@@ -609,7 +572,7 @@ mod tests {
         let flash = [0x40, 0x01];
 
         let log = &flash;
-        let result = RecordHeader::from_log_cursor(log, 0);
+        let result = RecordHeader::read_header(log, 0);
 
         assert_eq!(result, Err(LsaError::ReadPastEndOfLog));
     }

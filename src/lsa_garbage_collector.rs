@@ -40,11 +40,11 @@ where
 
         let mut page_buffer = [ERASED_BYTE; PAGE_SIZE];
 
-        // Write the sentinel record with the payload set to all 0xFF.
+        // Write the sentinel record with the CRC and the payload set to all 0xFF.
         // This will fail the CRC check and so won't register as a valid sentinel.
-        // We set the generation after the the old log has been copied successfully.
+        // We set the CRC and generation after the the old log has been copied successfully.
         page_buffer[0..2].copy_from_slice(&Key::SENTINEL.to_be_bytes());
-        // Set the reserved bit of the pay
+        // Set the length
         page_buffer[2] = (LsaReader::SENTINEL_PAYLOAD_SIZE_U8 + 1) | LsaReader::USE_CRC;
         page_buffer[3..8].fill(ERASED_BYTE);
 
@@ -96,11 +96,11 @@ where
                 return Err(LsaError::ReadPastEndOfLog);
             }
             let payload_size = if l_size == 1 {
-                self.flash_storage.log()[header_pos] as usize
+                usize::from(self.flash_storage.log()[header_pos])
             } else {
                 let bytes =
                     [self.flash_storage.log()[header_pos] & LIVE_BIT_MASK, self.flash_storage.log()[header_pos + 1]];
-                (u16::from_be_bytes(bytes) + 128) as usize
+                usize::from(u16::from_be_bytes(bytes) + 128)
             };
 
             let record_size = header_size.checked_add(payload_size).ok_or(LsaError::ReadPastEndOfLog)?;

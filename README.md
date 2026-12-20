@@ -113,8 +113,6 @@ Bit-7 of byte-1 is used to indicate if a CRC of the payload is stored (represent
 1. A length of 0 to 63 is stored in 1 byte (`z0xxxxxx`).
 2. A length of 64 to 16,447 is stored in 2 bytes.The first byte is `z1xxxxxx`. The second byte is `yyyyyyyy`.
 
-Note: CRC checking is not yet implemented.
-
 ### Example
 
 Suppose we now want to store a record with key `0x0721` and value `{ 0x3A, 0x72, 0xFF, 0x11, 0xAA }`.
