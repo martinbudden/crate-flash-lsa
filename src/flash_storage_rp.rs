@@ -2,11 +2,14 @@
 use super::LsaError;
 
 use embassy_rp::flash::{Blocking, Flash, Instance};
+
 /*
+The calling application can set up flash as follows:
    let peripherals = embassy_rp::init(Default::default());
    let flash = Flash::<_, Blocking, PHYSICAL_FLASH_SIZE>::new_blocking(peripherals.FLASH);
    let storage = FlashStorageRp::new(flash, 32 * 1024, 256 * 1024)?;
 */
+
 const RP_PAGE_SIZE: usize = 256;
 const RP_SECTOR_SIZE: usize = 4096;
 const RP_SECTOR_SIZE_U32: u32 = 4096;

@@ -33,10 +33,8 @@ where
         dst: &mut LsaWriter<F, PAGE_SIZE>,
         current_generation: u32,
     ) -> Result<usize, LsaError> {
-        // Note, this code is still under development.
-        // TODO: currently garbage collection copies all live records, should be changed not to copy duplicate keys.
+        // Only the newest live record for each key is copied.
         const ERASED_BYTE: u8 = 0xFF;
-        const LIVE_BIT_MASK: u8 = 0x7F;
 
         let mut page_buffer = [ERASED_BYTE; PAGE_SIZE];
 
@@ -53,13 +51,17 @@ where
 
         let dst_max_offset = dst.flash_storage.log().len();
 
+        let src_log = self.flash_storage.log();
         // Skip the existing sentinel.
         let mut src_cursor = 0;
-
-        let (key, _k_size) =
-            RecordHeader::key_decode(self.flash_storage.log(), 0).map_err(|_| LsaError::InvalidRecordKey)?;
-        if self.flash_storage.log().len() >= LsaReader::SENTINEL_RECORD_SIZE && key == Key::SENTINEL {
-            src_cursor += LsaReader::SENTINEL_RECORD_SIZE;
+        if src_log.len() >= 2 {
+            let (key, _) = RecordHeader::key_decode(src_log, 0).map_err(|_| LsaError::InvalidRecordKey)?;
+            if key == Key::SENTINEL {
+                if src_log.len() < LsaReader::SENTINEL_RECORD_SIZE {
+                    return Err(LsaError::InvalidRecordKey);
+                }
+                src_cursor = LsaReader::SENTINEL_RECORD_SIZE;
+            }
         }
 
         // Flush a complete destination page.
@@ -78,41 +80,30 @@ where
         };
 
         // Scan source records.
-        while src_cursor < self.flash_storage.log().len() {
+        while src_cursor < src_log.len() {
             // An erased key marks the end of the log.
-            if self.flash_storage.log()[src_cursor] == ERASED_BYTE {
+            let hdr = RecordHeader::read_header(src_log, src_cursor)?;
+            // Stop at unwritten flash, retaining any record already found.
+            if hdr.key == Key::ERASED_FLASH_WORD {
                 break;
             }
-            let (key, k_size) = RecordHeader::key_decode(self.flash_storage.log(), src_cursor)
-                .map_err(|_| LsaError::InvalidRecordKey)?;
-            let header_pos = src_cursor.checked_add(k_size).ok_or(LsaError::ReadPastEndOfLog)?;
-            if header_pos >= self.flash_storage.log().len() {
-                return Err(LsaError::ReadPastEndOfLog);
-            }
-            let l_size = RecordHeader::l_size(self.flash_storage.log()[header_pos]);
-            let header_size = k_size + l_size;
-            let header_end = src_cursor.checked_add(header_size).ok_or(LsaError::ReadPastEndOfLog)?;
-            if header_end > self.flash_storage.log().len() {
-                return Err(LsaError::ReadPastEndOfLog);
-            }
-            let payload_size = if l_size == 1 {
-                usize::from(self.flash_storage.log()[header_pos])
-            } else {
-                let bytes =
-                    [self.flash_storage.log()[header_pos] & LIVE_BIT_MASK, self.flash_storage.log()[header_pos + 1]];
-                usize::from(u16::from_be_bytes(bytes) + 128)
-            };
-
-            let record_size = header_size.checked_add(payload_size).ok_or(LsaError::ReadPastEndOfLog)?;
-            let src_record_end = src_cursor.checked_add(record_size).ok_or(LsaError::ReadPastEndOfLog)?;
-            if src_record_end > self.flash_storage.log().len() {
-                return Err(LsaError::ReadPastEndOfLog);
-            }
-
+            let next_cursor = hdr.payload_data_end;
             // Copy live records, allowing them to span pages.
-            if (key & Key::LIVE_BIT_MASK) != 0 {
+            if (hdr.key & Key::LIVE_BIT_MASK) != 0 {
+                // Check if there is another record with the same key, if there is, then this is a dead record and we shouldn't copy it.
+                match LsaReader::find_record(src_log, hdr.key, next_cursor) {
+                    Ok(Some(_)) => {
+                        // A later matching record exists.
+                        src_cursor = next_cursor;
+                        continue;
+                    }
+                    Ok(None) => {
+                        // This is the newest matching record.
+                    }
+                    Err(e) => return Err(e),
+                } // This is the only remaining record with this key, so copy it.
                 let mut record_offset = src_cursor;
-                let mut remaining = record_size;
+                let mut remaining = hdr.payload_data_end - src_cursor;
 
                 while remaining > 0 {
                     let available = PAGE_SIZE - dst_cursor;
@@ -121,7 +112,7 @@ where
                     let src_end = record_offset + copy_size;
                     let dst_end = dst_cursor + copy_size;
 
-                    page_buffer[dst_cursor..dst_end].copy_from_slice(&self.flash_storage.log()[record_offset..src_end]);
+                    page_buffer[dst_cursor..dst_end].copy_from_slice(&src_log[record_offset..src_end]);
 
                     record_offset = src_end;
                     dst_cursor = dst_end;
@@ -136,7 +127,7 @@ where
                     }
                 }
             }
-            src_cursor = src_record_end;
+            src_cursor = next_cursor;
         }
 
         // Flush the final partially filled page.
@@ -146,9 +137,11 @@ where
 
         // Now the copy is complete, we can write the new generation and its CRC to the sentinel record.
         // So the destination bank will be recognized
+        // Note: we can do this because bytes 3..8 of the destination log were set to 0xFF,
+        // so we are only flipping bits from 1 to 0.
         let new_generation_bytes = current_generation.wrapping_add(1).to_be_bytes();
         let crc = CrcDvbS2::calculate(&new_generation_bytes);
-        page_buffer[..PAGE_SIZE].copy_from_slice(&self.flash_storage.log()[..PAGE_SIZE]);
+        page_buffer[..PAGE_SIZE].copy_from_slice(&dst.flash_storage.log()[..PAGE_SIZE]);
         page_buffer[3] = crc;
         page_buffer[4..8].copy_from_slice(&new_generation_bytes);
         dst.write_page(0, &page_buffer)?;

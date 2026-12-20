@@ -109,6 +109,41 @@ impl LsaReader<'_> {
         Ok(found_record)
     }
 
+    /// Find the next live record with the given key, starting at the cursor.
+    ///
+    /// Returns `Ok(Some(cursor))` if a matching record is found,
+    /// `Ok(None)` if no matching record exists, or a parsing error.
+    ///
+    /// The key comparison ignores the live bit.
+    /// Deleted records and records with an invalid CRC are not considered matches.
+    ///
+    /// # Errors
+    /// Returns an error if the key is invalid or a record cannot be parsed.
+    pub fn find_record(log: &[u8], key: u16, cursor: usize) -> Result<Option<usize>, LsaError> {
+        let key = key & Key::ID_MASK;
+        if !Key::is_valid(key) {
+            return Err(LsaError::InvalidKey);
+        }
+        let mut cursor = cursor;
+        while cursor < log.len() {
+            let hdr = RecordHeader::read_header(log, cursor)?;
+            // An erased key marks the end of the log.
+            if hdr.key == Key::ERASED_FLASH_WORD {
+                break;
+            }
+            let next_cursor = hdr.payload_data_end;
+            // Skip the sentinel.
+            if hdr.key != Key::SENTINEL {
+                // Only consider live records with a valid CRC.
+                if (hdr.key & Key::LIVE_BIT_MASK) != 0 && (hdr.key & Key::ID_MASK) == key && hdr.crc_ok {
+                    return Ok(Some(cursor));
+                }
+            }
+            cursor = next_cursor;
+        }
+        Ok(None)
+    }
+
     /// Helper to parse the generation counter from the first record if it matches the sentinel.
     #[must_use]
     pub fn read_sentinel_generation(log: &[u8]) -> Option<u32> {
