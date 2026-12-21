@@ -3,6 +3,11 @@ use embedded_storage::nor_flash::{ErrorType, MultiwriteNorFlash, NorFlash, NorFl
 
 use crate::FlashStorage;
 
+/// Minimum writable size.
+pub const PAGE_SIZE: usize = 256;
+/// Minimum erasable size.
+pub const SECTOR_SIZE: usize = 4096;
+
 /// std representation of flash storage, for test purposes.
 #[allow(unused)]
 #[derive(Debug)]
@@ -40,8 +45,8 @@ impl ReadNorFlash for StdFlash<'_> {
 }
 
 impl NorFlash for StdFlash<'_> {
-    const WRITE_SIZE: usize = 256;
-    const ERASE_SIZE: usize = 4096;
+    const WRITE_SIZE: usize = PAGE_SIZE;
+    const ERASE_SIZE: usize = SECTOR_SIZE;
 
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         let offset = offset as usize;

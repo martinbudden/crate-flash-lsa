@@ -1,14 +1,5 @@
-use crate::LsaError;
+use crate::{LsaError, PAGE_SIZE, SECTOR_SIZE};
 use embedded_storage::nor_flash::{MultiwriteNorFlash, NorFlash, ReadNorFlash};
-
-#[cfg(feature = "rp")]
-const PAGE_SIZE: usize = 256;
-#[cfg(feature = "rp")]
-const SECTOR_SIZE: usize = 4096;
-#[cfg(feature = "std")]
-const PAGE_SIZE: usize = 256;
-#[cfg(feature = "std")]
-const SECTOR_SIZE: usize = 4096;
 
 /// Flash storage abstraction.
 pub trait FlashStorage: ReadNorFlash + NorFlash + MultiwriteNorFlash {

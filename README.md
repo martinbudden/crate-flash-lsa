@@ -19,7 +19,9 @@ The library stores values as **Key Length Value** records in a **Log Structured 
 A Log Structured Array is "flash friendly" (ie does not cause excessive "wear"),
 since records can be added, modified, and deleted without erasing blocks of flash.
 
-This crate is `no_std`, `no alloc`, `no panic`, `no unwrap`, `no expect`, and the Minimum Supported Rust Version (MSRV) is `Rust 1.89`.
+This crate is `no_std`, `no alloc`, `no unwrap`, `no expect`, and the Minimum Supported Rust Version (MSRV) is `Rust 1.89`.
+The crate is also `no_panic` after initialization. That is it may panic during initialization if wrongly configured,
+but it does directly panic after initialization.
 
 ## Limitations
 

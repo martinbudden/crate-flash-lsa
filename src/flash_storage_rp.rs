@@ -10,8 +10,10 @@ The calling application can set up flash as follows:
    let storage = FlashStorageRp::new(flash, 32 * 1024, 256 * 1024)?;
 */
 
-const RP_PAGE_SIZE: usize = 256;
-const RP_SECTOR_SIZE: usize = 4096;
+/// Minimum writable size.
+pub const PAGE_SIZE: usize = 256;
+/// Minimum erasable size.
+pub const SECTOR_SIZE: usize = 4096;
 const XIP_BASE: usize = 0x1000_0000;
 
 /// Raspberry Pi Pico flash storage.
@@ -34,7 +36,7 @@ impl<'a, T: Instance, const PHYSICAL_FLASH_SIZE: usize> RpFlash<'a, T, PHYSICAL_
         if log_size == 0 {
             return Err(LsaError::InvalidFlashStorage);
         }
-        if !log_offset.is_multiple_of(RP_SECTOR_SIZE) || !log_size.is_multiple_of(RP_SECTOR_SIZE) {
+        if !log_offset.is_multiple_of(SECTOR_SIZE) || !log_size.is_multiple_of(SECTOR_SIZE) {
             return Err(LsaError::InvalidFlashStorage);
         }
         let log_end = log_offset.checked_add(log_size).ok_or(LsaError::InvalidFlashStorage)?;
@@ -47,9 +49,6 @@ impl<'a, T: Instance, const PHYSICAL_FLASH_SIZE: usize> RpFlash<'a, T, PHYSICAL_
 
 #[allow(unused)]
 impl<T: Instance, const PHYSICAL_FLASH_SIZE: usize> RpFlash<'_, T, PHYSICAL_FLASH_SIZE> {
-    const PAGE_SIZE: usize = RP_PAGE_SIZE;
-    const SECTOR_SIZE: usize = RP_SECTOR_SIZE;
-
     fn log(&self) -> &[u8] {
         let address = XIP_BASE + self.log_offset;
 

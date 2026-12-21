@@ -1,6 +1,6 @@
-use super::{CrcDvbS2, FlashStorage, Key, LsaError, LsaReader, LsaWriter, RecordHeader};
+use super::{CrcDvbS2, FlashStorage, Key, LsaError, LsaReader, LsaWriter, PAGE_SIZE, RecordHeader, SECTOR_SIZE};
 
-impl<F, const PAGE_SIZE: usize> LsaWriter<F, PAGE_SIZE>
+impl<F> LsaWriter<F>
 where
     F: FlashStorage,
 {
@@ -9,13 +9,13 @@ where
         let mut offset = 0;
         while offset < self.flash_storage.log().len() {
             self.erase_sector(offset)?;
-            offset += Self::SECTOR_SIZE;
+            offset += SECTOR_SIZE;
         }
         Ok(())
     }
 
     /// # Errors
-    pub fn collect_garbage_and_swap_banks(&mut self, dst: &mut LsaWriter<F, PAGE_SIZE>) -> Result<(), LsaError> {
+    pub fn collect_garbage_and_swap_banks(&mut self, dst: &mut LsaWriter<F>) -> Result<(), LsaError> {
         let current_generation = LsaReader::read_sentinel_generation(self.flash_storage.log()).unwrap_or(1);
 
         dst.erase_flash_log()?;
@@ -30,7 +30,7 @@ where
     /// Returns error if there is a parsing error.
     pub fn perform_garbage_collection(
         &mut self,
-        dst: &mut LsaWriter<F, PAGE_SIZE>,
+        dst: &mut LsaWriter<F>,
         current_generation: u32,
     ) -> Result<usize, LsaError> {
         // Only the newest live record for each key is copied.
@@ -65,7 +65,7 @@ where
         }
 
         // Flush a complete destination page.
-        let flush_page = |dst: &mut LsaWriter<F, PAGE_SIZE>,
+        let flush_page = |dst: &mut LsaWriter<F>,
                           offset: &mut usize,
                           buffer: &[u8; PAGE_SIZE],
                           max_offset: usize|
