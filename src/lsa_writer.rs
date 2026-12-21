@@ -166,9 +166,18 @@ where
         // Cursor now points to unwritten flash at the end of the log.
         log::info!("append_offset {cursor}");
 
-        let record_size =
-            RecordHeader::key_size_unchecked(key) + VariableU14::encoded_size_unchecked(data.len()) + data.len();
-        if cursor + record_size > self.flash_storage.capacity() {
+        let key_size = RecordHeader::key_size_unchecked(key);
+        let encoded_payload_len =
+            data.len().checked_add(if with_crc { 2 } else { 1 }).ok_or(LsaError::PayloadTooLarge)?;
+        let payload_length_size = VariableU14::encoded_size_unchecked(encoded_payload_len);
+        let record_size = key_size
+            .checked_add(payload_length_size)
+            .and_then(|size| size.checked_add(1)) // Commit marker
+            .and_then(|size| size.checked_add(usize::from(with_crc)))
+            .and_then(|size| size.checked_add(data.len()))
+            .ok_or(LsaError::PayloadTooLarge)?;
+
+        if record_size > self.flash_storage.capacity() - cursor {
             return Err(LsaError::FlashBankFull);
         }
 

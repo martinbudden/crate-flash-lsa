@@ -186,17 +186,27 @@ impl<'a> LsaReader<'a> {
             (Some(gen_a), Some(gen_b)) => {
                 // Both are valid (eg power cut happened before garbage collection fully complete).
                 // The higher generation counter wins.
-                match gen_a.wrapping_sub(gen_b) {
+                const GENERATION_MASK: u32 = 0x00FF_FFFF;
+                const GENERATION_HALF_RANGE: u32 = 0x0080_0000;
+
+                let diff = gen_a.wrapping_sub(gen_b) & GENERATION_MASK;
+                match diff {
                     0 => {
                         // Equal generations: choose a.
                         (bank_a, gen_a)
                     }
-                    0x8000_0000 => {
+                    GENERATION_HALF_RANGE => {
                         // Ambiguous generation difference: choose a.
                         (bank_a, gen_a)
                     }
-                    diff if diff < 0x8000_0000 => (bank_a, gen_a),
-                    _ => (bank_b, gen_b),
+                    diff if diff < GENERATION_HALF_RANGE => {
+                        // Bank A has the newer generation.
+                        (bank_a, gen_a)
+                    }
+                    _ => {
+                        // Bank B has the newer generation.
+                        (bank_b, gen_b)
+                    }
                 }
             }
             (Some(gen_a), None) => (bank_a, gen_a),
@@ -699,5 +709,57 @@ mod tests {
         if let Some(generation) = option {
             assert_eq!(0x0001_0203, generation);
         }
+    }
+    #[test]
+    fn test_generation_comparison_before_rollover() {
+        let gen_a = 0x00FF_FFFF_u32;
+        let gen_b = 0x00FF_FFFE_u32;
+
+        let diff = gen_a.wrapping_sub(gen_b) & 0x00FF_FFFF;
+
+        assert_eq!(diff, 1);
+    }
+
+    #[test]
+    fn test_generation_comparison_after_rollover() {
+        let gen_a = 0x00FF_FFFF_u32;
+        let gen_b = 0x0000_0000_u32;
+
+        let diff = gen_a.wrapping_sub(gen_b) & 0x00FF_FFFF;
+
+        assert_eq!(diff, 0x00FF_FFFF);
+
+        assert!(diff >= 0x0080_0000);
+    }
+
+    #[test]
+    fn test_generation_comparison_across_rollover() {
+        let gen_a = 0x0000_0000_u32;
+        let gen_b = 0x00FF_FFFF_u32;
+
+        let diff = gen_a.wrapping_sub(gen_b) & 0x00FF_FFFF;
+
+        assert_eq!(diff, 1);
+        assert!(diff < 0x0080_0000);
+    }
+
+    #[test]
+    fn test_generation_comparison_equal() {
+        let gen_a = 0x0012_3456_u32;
+        let gen_b = 0x0012_3456_u32;
+
+        let diff = gen_a.wrapping_sub(gen_b) & 0x00FF_FFFF;
+
+        assert_eq!(diff, 0);
+    }
+
+    #[test]
+    fn test_generation_comparison_half_range_ambiguous() {
+        let gen_a = 0x0080_0000_u32;
+        let gen_b = 0x0000_0000_u32;
+
+        let diff = gen_a.wrapping_sub(gen_b) & 0x00FF_FFFF;
+
+        assert_eq!(diff, 0x0080_0000);
     }
 }

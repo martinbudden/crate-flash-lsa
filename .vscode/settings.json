@@ -38,6 +38,7 @@
         "enumset",
         "espidf",
         "espup",
+        "FFFE",
         "fixedbitset",
         "ghash",
         "gimli",

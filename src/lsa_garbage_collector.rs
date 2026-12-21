@@ -139,7 +139,11 @@ where
         // So the destination bank will be recognized
         // Note: we can do this because bytes 3..8 of the destination log were set to 0xFF,
         // so we are only flipping bits from 1 to 0.
-        let new_generation_bytes = current_generation.wrapping_add(1).to_be_bytes();
+        let new_generation = {
+            const GENERATION_MASK: u32 = 0x00FF_FFFF;
+            current_generation.wrapping_add(1) & GENERATION_MASK
+        };
+        let new_generation_bytes = new_generation.to_be_bytes();
         let crc = CrcDvbS2::calculate(&new_generation_bytes);
         page_buffer[..PAGE_SIZE].copy_from_slice(&dst.flash_storage.log()[..PAGE_SIZE]);
         page_buffer[3] = RecordHeader::COMMITTED;
