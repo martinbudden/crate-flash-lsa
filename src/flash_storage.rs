@@ -1,4 +1,4 @@
-use crate::{LsaError, PAGE_SIZE, SECTOR_SIZE};
+use super::{LsaError, PAGE_SIZE, SECTOR_SIZE};
 use embedded_storage::nor_flash::{MultiwriteNorFlash, NorFlash, ReadNorFlash};
 
 /// Flash storage abstraction.

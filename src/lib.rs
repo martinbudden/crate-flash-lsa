@@ -26,15 +26,16 @@ mod lsa_reader;
 mod lsa_writer;
 //mod lsa_writer_hardware_dependent;
 mod flash_storage;
+mod flash_storage_mock;
 mod flash_storage_rp;
-mod flash_storage_std;
 mod variable_u14;
 
 pub use flash_storage::FlashStorage;
+#[cfg(feature = "std")]
+pub use flash_storage_mock::{MockFlash, PAGE_SIZE, SECTOR_SIZE};
 #[cfg(feature = "rp")]
 pub use flash_storage_rp::{PAGE_SIZE, RpFlash, SECTOR_SIZE};
-#[cfg(feature = "std")]
-pub use flash_storage_std::{PAGE_SIZE, SECTOR_SIZE, StdFlash};
+
 pub use lsa_crc_dvb_s2::CrcDvbS2;
 pub use lsa_key::{Key, RecordHeader};
 pub use lsa_reader::{KlvRecord, LsaError, LsaReader};

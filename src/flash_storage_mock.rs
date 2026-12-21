@@ -1,7 +1,7 @@
 #![cfg(feature = "std")]
 use embedded_storage::nor_flash::{ErrorType, MultiwriteNorFlash, NorFlash, NorFlashErrorKind, ReadNorFlash};
 
-use crate::FlashStorage;
+use super::FlashStorage;
 
 /// Minimum writable size.
 pub const PAGE_SIZE: usize = 256;
@@ -11,23 +11,23 @@ pub const SECTOR_SIZE: usize = 4096;
 /// std representation of flash storage, for test purposes.
 #[allow(unused)]
 #[derive(Debug)]
-pub struct StdFlash<'a> {
+pub struct MockFlash<'a> {
     pub(crate) log: &'a mut [u8],
 }
 
 #[allow(unused)]
-impl<'a> StdFlash<'a> {
+impl<'a> MockFlash<'a> {
     /// Constructor.
     pub fn new(log: &'a mut [u8]) -> Self {
         Self { log }
     }
 }
 
-impl ErrorType for StdFlash<'_> {
+impl ErrorType for MockFlash<'_> {
     type Error = NorFlashErrorKind;
 }
 
-impl ReadNorFlash for StdFlash<'_> {
+impl ReadNorFlash for MockFlash<'_> {
     const READ_SIZE: usize = 1;
 
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), NorFlashErrorKind> {
@@ -44,7 +44,7 @@ impl ReadNorFlash for StdFlash<'_> {
     }
 }
 
-impl NorFlash for StdFlash<'_> {
+impl NorFlash for MockFlash<'_> {
     const WRITE_SIZE: usize = PAGE_SIZE;
     const ERASE_SIZE: usize = SECTOR_SIZE;
 
@@ -99,9 +99,9 @@ impl NorFlash for StdFlash<'_> {
     }
 }
 
-impl MultiwriteNorFlash for StdFlash<'_> {}
+impl MultiwriteNorFlash for MockFlash<'_> {}
 
-impl FlashStorage for StdFlash<'_> {
+impl FlashStorage for MockFlash<'_> {
     /// Offset of log from start of flash.
     fn log_offset(&self) -> usize {
         0

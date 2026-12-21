@@ -1,6 +1,4 @@
-use crate::CrcDvbS2;
-
-use super::{FlashStorage, Key, LsaError, PAGE_SIZE, RecordHeader, SECTOR_SIZE, VariableU14};
+use super::{CrcDvbS2, FlashStorage, Key, LsaError, PAGE_SIZE, RecordHeader, SECTOR_SIZE, VariableU14};
 
 // Note we cannot use a generic parameter for a constant expression, eg:
 //    let mut page_buffer = [0u8; F::WRITE_SIZE];
@@ -287,7 +285,7 @@ mod tests {
     const PAGE_SIZE: usize = STD_PAGE_SIZE;
     const SECTOR_SIZE: usize = 0x1000;
     const TEST_FLASH_SIZE: usize = SECTOR_SIZE * 4;
-    use crate::flash_storage_std::StdFlash;
+    use crate::flash_storage_mock::MockFlash;
 
     use super::*;
 
@@ -302,8 +300,8 @@ mod tests {
     #[test]
     fn write_within_single_page() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let data = [0x11, 0x22, 0x33, 0x44];
         _ = lsa_writer.flash_write(100, &data);
@@ -320,8 +318,8 @@ mod tests {
     #[test]
     fn write_exactly_one_page() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let data = [0x42; PAGE_SIZE];
 
@@ -337,8 +335,8 @@ mod tests {
         let offset = 240;
 
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         // Starts 16 bytes before the end of page 0.
         let data = [0x42; LEN];
@@ -352,8 +350,8 @@ mod tests {
     #[test]
     fn write_spanning_multiple_pages() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let data = vec![0x42; 600];
 
@@ -374,8 +372,8 @@ mod tests {
         flash[110] = 0xCC;
         flash[200] = 0xDD;
 
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let data = [0x11, 0x22, 0x33];
 
@@ -392,8 +390,8 @@ mod tests {
     #[test]
     fn write_at_start_of_flash() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let data = [1, 2, 3, 4];
 
@@ -407,8 +405,8 @@ mod tests {
     #[test]
     fn write_at_end_of_flash() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let offset = TEST_FLASH_SIZE - 10;
         let data = [0x55; 10];
@@ -428,8 +426,8 @@ mod tests {
             *item = i as u8;
         }
 
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let data = [
             0x24, // 0x64 -> 0x24
@@ -461,8 +459,8 @@ mod tests {
 
         flash[100] = 0x00;
 
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let result = lsa_writer.flash_write(100, &[0xFF]);
 
@@ -479,8 +477,8 @@ mod tests {
     #[test]
     fn test_clear_live_bit() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let result = lsa_writer.clear_live_bit(0);
         assert_eq!(result, Ok(()));
@@ -513,8 +511,8 @@ mod tests {
         let data = b"hello";
 
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let key = 0x0001;
         assert!(Key::is_valid(key));
@@ -538,8 +536,8 @@ mod tests {
         let data = &[0xAAu8; 300];
 
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let result = lsa_writer.write_record_no_crc(0x0001, data);
 
@@ -563,8 +561,8 @@ mod tests {
     #[test]
     fn append_should_invalidate_old_duplicate_key_by_clearing_top_bit() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let key = 0x000A;
         assert!(Key::is_valid(key));
@@ -591,8 +589,8 @@ mod tests {
     #[test]
     fn append_should_fail_when_key_does_not_have_live_top_bit_set() {
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let result = lsa_writer.write_record_no_crc(0x8001, b"error_test");
 
@@ -605,8 +603,8 @@ mod tests {
         let payload = [0x55u8; 8193];
 
         let mut flash = [0xFFu8; 4096];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let result = lsa_writer.write_record_no_crc(0x0002, &payload);
 
@@ -619,8 +617,8 @@ mod tests {
         log::info!("Starting test");
 
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let key: u16 = 0x000A;
 
@@ -678,8 +676,8 @@ mod tests {
         let key: u16 = 0x1234;
 
         let mut flash = [0xFFu8; TEST_FLASH_SIZE];
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut lsa_writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut lsa_writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         assert_eq!([0xff, 0xff], lsa_writer.flash_storage.log()[0..2]);
 
@@ -726,8 +724,8 @@ mod tests {
 
         let original_flash = flash;
 
-        let flash_storage = StdFlash::new(&mut flash);
-        let mut writer = LsaWriter::<StdFlash>::new(flash_storage);
+        let flash_storage = MockFlash::new(&mut flash);
+        let mut writer = LsaWriter::<MockFlash>::new(flash_storage);
 
         let result = writer.write_record_no_crc(0x0001, b"hello");
 
