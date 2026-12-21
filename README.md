@@ -37,10 +37,11 @@ So the absolute maximum amount of data that can be stored is `16,446*16,446 = 27
 Because the log has to be walked to access a record, access times are **O(N)** where **N** is the total number of
 records (including deleted records) stored.
 
-1. Reading a record: **O(N)**.
-2. Writing a record: **O(N)** scan followed by an append.
-3. Deleting a record: **O(N)** scan followed by a clearing a flash bit.
-4. Garbage collection: **O(N)** scan and copying of live records.
+1. Random-access read a record: **O(N)**.
+2. Sequential read a record: **O(1)**.
+3. Writing a record: **O(N)** scan followed by an append.
+4. Deleting a record: **O(N)** scan followed by a clearing a flash bit.
+5. Garbage collection: **O(N)** scan and copying of live records.
 
 The fundamental trade-off is that the implementation favours write simplicity over read performance.
 This is appropriate for configuration storage, where reads are relatively infrequent and datasets are small.
@@ -116,25 +117,29 @@ Bit-7 of byte-1 is used to indicate if a CRC of the payload is stored (represent
 
 ### Example
 
-Suppose we now want to store a record with key `0x0721` and value `{ 0x3A, 0x72, 0xFF, 0x11, 0xAA }`.
+Suppose we now want to store a record with key `0x0721` and value `{ 0x1A, 0x2B, 0x3C, 0x4D }`.
 The `CVarint14` encoding of `0x0721` is `0x46E1`.
+The length of the payload is 5, since it also includes the committed byte.
 Because the length is <= 63 the length (`0x05`) will be stored in 1 byte.
 If we write to an empty flash, then the first 16 bytes of flash will be:
 
 ```cpp
-{ 0xC6, 0xE1, 0x05, 0x1A, 0x2B, 0x3C, 0x4D, 0xAA } // 0xC6 is MSB of key(0x07) with bit 7 set, 0xE1 is LSB of key , 0x05 is length
+// 0xC6 is MSB of key(0x07) with bit-7 set, 0xE1 is LSB of key , 0x05 is length, 0x5A is committed byte
+{ 0xC6, 0xE1, 0x05, 0x5A, 0x1A, 0x2B, 0x3C, 0x4D }
 { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF } // unused flash
 ```
 
-Note that the key is stored in big-endian format, and that bit 7 is set to denote undeleted.
+Note that the key is stored in big-endian format, and that bit-7 is set to denote undeleted.
 
-Suppose we now want to store a record with the same key and value `{ 0x3A, 0x72, 0xFF, 0x11, 0xBB }`.
+Suppose we now want to store a record with the same key and value `{ 0x11, 0x22, 0x33, 0x44 }`.
 To do this we must mark the old record as deleted, by clearing its top bit.
 After doing this and writing the new record the first 16 bytes of flash will be:
 
 ```cpp
-{ 0x46, 0xE1, 0x05, 0x1A, 0x2B, 0x3C, 0x4D, 0xAA } // 0x46 is MSB of key(0x46) with bit 7 clear, 0xE1 is LSB of key, 0x05 is length
-{ 0xC6, 0xE1, 0x05, 0x1A, 0x2B, 0x3C, 0x4D, 0xBB } // 0xC6 is MSB of key(0x46) with bit 7 set,   0xE1 is LSB of key, 0x05 is length
+// 0x46 is MSB of key(0x46) with bit-7 clear, 0xE1 is LSB of key, 0x05 is length, 0x5A is committed byte
+{ 0x46, 0xE1, 0x05, 0x5A, 0x1A, 0x2B, 0x3C, 0x4D }
+// 0xC6 is MSB of key(0x46) with bit-7 set,   0xE1 is LSB of key, 0x05 is length, 0x5A is committed byte
+{ 0xC6, 0xE1, 0x05, 0x5A, 0x11, 0x22, 0x33, 0x44 }
 ```
 
 ## Further reading

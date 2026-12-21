@@ -45,6 +45,16 @@ impl Key {
 }
 
 /// Record header.
+/// Consists of the following:
+/// key: 1 or 2 bytes, encoded as `VariableU14`. Bit-7 of the first byte is clear if the record is deleted.
+/// length: 1 or 2 bytes, encoded as `VariableU14`. If bit-7 of the first byte is set, then the record has a CRC byte.
+///         The length includes committed byte, the CRC byte (if there is one), and the length of the payload data.
+/// committed: 1 byte. Set to `0x5A` if the record has been committed, set to `0xFF` otherwise.
+/// crc: optional - CRC of the payload data.
+/// payload data.
+///
+/// Note: the term `payload_size` is used to refer to the length of the entire payload including the committed and crc bytes.
+/// The term `payload_data_size` is used to refer to the length of the payload data, excluding the committed and crc bytes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RecordHeader {
     /// Record key.
@@ -53,11 +63,18 @@ pub struct RecordHeader {
     pub payload_data_start: usize,
     /// End of the payload data.
     pub payload_data_end: usize,
+    /// True if the record has been committed.
+    pub is_committed: bool,
     /// True if either record had no CRC, or CRC is correct.
     pub crc_ok: bool,
 }
 
 impl RecordHeader {
+    /// Committed value for commit byte.
+    pub const COMMITTED: u8 = 0x5A;
+    /// Uncommitted value for commit byte.
+    pub const UNCOMMITTED: u8 = 0xFF;
+
     /// Returns `true` if the key is marked as deleted.
     #[inline]
     #[must_use]
@@ -130,10 +147,16 @@ impl RecordHeader {
 
         // Stop early if we hit erased flash at the end of the log
         if log[cursor] == Key::ERASED_FLASH_BYTE && log[cursor + 1] == Key::ERASED_FLASH_BYTE {
-            return Ok(Self { key: Key::ERASED_FLASH_WORD, payload_data_start: 0, payload_data_end: 0, crc_ok: false });
+            return Ok(Self {
+                key: Key::ERASED_FLASH_WORD,
+                payload_data_start: 0,
+                payload_data_end: 0,
+                is_committed: false,
+                crc_ok: false,
+            });
         }
 
-        let (key, k_size) = RecordHeader::key_decode(log, cursor).map_err(|_| LsaError::InvalidRecordKey)?;
+        let (key, k_size) = RecordHeader::key_decode(log, cursor)?;
         if !Key::is_valid(key & Key::ID_MASK) {
             return Err(LsaError::InvalidKey);
         }
@@ -144,26 +167,30 @@ impl RecordHeader {
         // Determine size of length field.
         let l_size = Self::l_size(log[l_offset]);
 
-        // Offset of the payload, including the CRC byte if there is one
-        let crc_offset = l_offset.checked_add(l_size).ok_or(LsaError::OffsetOverflow)?;
-        if crc_offset > log.len() {
+        // Offset of the payload, including the COMMIT byte and theCRC byte, if there is one.
+        let payload_offset = l_offset.checked_add(l_size).ok_or(LsaError::OffsetOverflow)?;
+        if payload_offset >= log.len() {
             return Err(LsaError::ReadPastEndOfLog);
         }
 
-        // Decode payload size. This includes the CRC byte, if there is one.
+        // Decode payload size. This includes the COMMIT byte and the CRC byte, if there is one.
         let (payload_size, payload_l_size) =
-            VariableU14::decode(&log[l_offset..crc_offset]).map_err(|_| LsaError::ReadPayloadLengthOutOfRange)?;
+            VariableU14::decode(&log[l_offset..payload_offset]).map_err(|_| LsaError::ReadPayloadLengthOutOfRange)?;
         if payload_l_size != l_size {
             return Err(LsaError::CorruptedHeader);
         }
+        let is_committed = log[payload_offset] == RecordHeader::COMMITTED;
         let c_size = Self::c_size(payload_size);
         // Clear the reserved bit.
         let payload_size = payload_size & VariableU14::UNRESERVED_MASK_U16;
 
-        let payload_data_start = crc_offset + c_size;
+        let crc_offset = payload_offset.checked_add(1).ok_or(LsaError::OffsetOverflow)?;
+        let payload_data_start = crc_offset.checked_add(c_size).ok_or(LsaError::OffsetOverflow)?;
         // The length of the payload_data, which excludes the CRC byte, if there was one.
-        let payload_data_size = usize::from(payload_size) - c_size;
-        let payload_data_end = payload_data_start + payload_data_size;
+        // payload_data excludes COMMIT byte and CRC byte if there is one.
+        let payload_data_size =
+            usize::from(payload_size).checked_sub(1 + c_size).ok_or(LsaError::ReadPayloadLengthOutOfRange)?;
+        let payload_data_end = payload_data_start.checked_add(payload_data_size).ok_or(LsaError::OffsetOverflow)?;
         if payload_data_end > log.len() {
             return Err(LsaError::TruncatedPayload);
         }
@@ -175,7 +202,7 @@ impl RecordHeader {
             received_crc == calculated_crc
         };
 
-        Ok(Self { key, payload_data_start, payload_data_end, crc_ok })
+        Ok(Self { key, payload_data_start, payload_data_end, is_committed, crc_ok })
     }
 }
 

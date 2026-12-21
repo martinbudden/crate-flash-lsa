@@ -13,6 +13,7 @@ Once the API has stabilized this project will adopt semantic versioning, the fir
 
 ### Added
 
+- committed byte to LSA record.
 - `FlashStorage` trait.
 - CRC checking.
 

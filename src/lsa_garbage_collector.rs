@@ -89,7 +89,7 @@ where
             }
             let next_cursor = hdr.payload_data_end;
             // Copy live records, allowing them to span pages.
-            if (hdr.key & Key::LIVE_BIT_MASK) != 0 {
+            if (hdr.key & Key::LIVE_BIT_MASK) != 0 && hdr.is_committed && hdr.crc_ok {
                 // Check if there is another record with the same key, if there is, then this is a dead record and we shouldn't copy it.
                 match LsaReader::find_record(src_log, hdr.key, next_cursor) {
                     Ok(Some(_)) => {
@@ -142,8 +142,12 @@ where
         let new_generation_bytes = current_generation.wrapping_add(1).to_be_bytes();
         let crc = CrcDvbS2::calculate(&new_generation_bytes);
         page_buffer[..PAGE_SIZE].copy_from_slice(&dst.flash_storage.log()[..PAGE_SIZE]);
-        page_buffer[3] = crc;
-        page_buffer[4..8].copy_from_slice(&new_generation_bytes);
+        page_buffer[3] = RecordHeader::COMMITTED;
+        page_buffer[4] = crc;
+        // we discard the top byte of generation_bytes, this restricts the maximum value of generation to 0x0FFF (16,777,215)
+        page_buffer[5] = new_generation_bytes[1];
+        page_buffer[6] = new_generation_bytes[2];
+        page_buffer[7] = new_generation_bytes[3];
         dst.write_page(0, &page_buffer)?;
 
         Ok(dst_flash_offset)
