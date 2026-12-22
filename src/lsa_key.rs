@@ -117,6 +117,14 @@ impl RecordHeader {
     }
 
     /// # Errors
+    #[inline]
+    pub fn length_decode(log: &[u8], cursor: usize) -> Result<(u16, usize), LsaError> {
+        let end = cursor.checked_add(2).ok_or(LsaError::OffsetOverflow)?;
+        let key_bytes = log.get(cursor..end).ok_or(LsaError::ReadPastEndOfLog)?;
+        VariableU14::decode(key_bytes).map_err(|_| LsaError::InvalidRecordKey)
+    }
+
+    /// # Errors
     /// Returns the number of bytes required to store the record length.
     #[inline]
     #[must_use]

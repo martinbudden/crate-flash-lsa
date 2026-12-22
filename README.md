@@ -8,13 +8,14 @@ It can be used to save data like API keys, configuration data, network credentia
 
 `flash-lsa` is designed to be a simple persistent configuration store, not a general-purpose embedded flash database.
 
-The library stores values as **Key Length Value** records in a **Log Structured Array**. That means:
+The library stores values as **Key Value** records in a **Log Structured Array**. That means:
 
 1. New records are appended to the end of the log.
 2. If a record changes, the changed record is appended to the end of the file and, once that append has completed successfully,
    the old record is marked as deleted.
-3. To delete a record, it is marked deleted by clearing the top bit of its key. This is possible because flash allows bits to be changed
-   from 1 to 0 (flash does not allow bits to be changed from 0 to 1, except by doing a block erase).
+3. To delete a record, it is marked deleted by clearing the top bit of its key.
+   This is possible because flash allows bits to be changed from 1 to 0
+   (flash does not allow bits to be changed from 0 to 1, except by doing a block erase).
 
 A Log Structured Array is "flash friendly" (ie does not cause excessive "wear"),
 since records can be added, modified, and deleted without erasing blocks of flash.
@@ -25,7 +26,7 @@ but it does directly panic after initialization.
 
 ## Limitations
 
-Data is stored in **Key Length Value** format.
+Records are stored split into  **Key**,  **Length**, and **Value** fields.
 
 Keys and payload lengths are stored using a `VariableU14` encoding: values of `<= 63` are stored in one byte,
 values between `64` and `16,447` are stored in two bytes. The maximum allowed value is `16,447 (0x403F)`.
@@ -98,16 +99,17 @@ Writing a record involves the following:
    there is no need to re-write the record.
 2. If there is a record with the same key but different value,
    then the new record will be appended to the end of the file.
-   and the old record will be marked as deleted (by clearing the top bit of the key),
+   Once the new record is successfully committed the old record will be marked as deleted (by clearing the top bit of the key).
 3. If there is no record with the existing key, then the new record will be appended to the end of the file.
 
 Reading a record involves walking the file, skipping over deleted records, until a record with the specified key is found.
 
 A flags are used to control the interpretation of a key:
 
-* If the top bit (bit 15) is set then the key represents a "live" record. If the top bit is clear, then it means the record has been deleted.
+* If the top bit (bit 15) of the key is set then the key represents a "live" record.
+  If the top bit is clear, then it means the record has been deleted.
 
-Additionally the keys `0x0000`, `0xFFFE`, and `0xFFFF` are used internally.
+The keys `0x0000`, `0xFFFE`, and `0xFFFF` are reserved for internal use.
 
 This allows keys in the range `[0x0001, 0x403E]`.
 
