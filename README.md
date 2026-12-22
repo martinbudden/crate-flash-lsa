@@ -1,6 +1,7 @@
 # `flash-lsa` Rust Crate<br>[![Crates.io](https://img.shields.io/crates/v/flash-lsa.svg)](https://crates.io/crates/flash-lsa) [![Documentation](https://docs.rs/flash-lsa/badge.svg)](https://docs.rs/flash-lsa) [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT) ![open source](https://badgen.net/badge/open/source/blue?icon=github)
 
-The `flash-lsa` crate contains a flash Log Structured Array (**LSA**) allows you to store data permanently on flash memory.
+The `flash-lsa` crate contains a flash Log Structured Array (**LSA**) allows you to store data permanently on flash memory
+without the need for a full filesystem.
 
 It was originally written to store and retrieve configuration data on embedded systems, and is suitable
 for any reasonably small datasets that don't change rapidly.
@@ -26,9 +27,9 @@ but it does directly panic after initialization.
 
 ## Limitations
 
-Records are stored split into  **Key**,  **Length**, and **Value** fields.
+Records are stored split into  **Length**, **Key**,  and **Value** fields.
 
-Keys and payload lengths are stored using a `VariableU14` encoding: values of `<= 63` are stored in one byte,
+Lengths and keys are stored using a `VariableU14` encoding: values of `<= 63` are stored in one byte,
 values between `64` and `16,447` are stored in two bytes. The maximum allowed value is `16,447 (0x403F)`.
 
 The values `0`, and `16,447` (`0x403F`) are reserved for system use. This gives a total of `16,446` usable values.
@@ -40,15 +41,16 @@ So the absolute maximum amount of data that can be stored is `16,446*16,446 = 27
 Because the log has to be walked to access a record, access times are **O(N)** where **N** is the total number of
 records (including deleted records) stored.
 
-1. Random-access read a record: **O(N)**.
-2. Sequential read a record: **O(1)**.
-3. Writing a record: **O(N)** scan followed by an append.
-4. Deleting a record: **O(N)** scan followed by a clearing a flash bit.
-5. Garbage collection: **O(N)** scan and copying of live records.
+1. Find a record by key: **O(N)** walk log to find record.
+2. Random-access read a record: **O(N)** find followed by read.
+3. Sequential read a record: **O(1)** read at current position.
+4. Write a record: **O(N)** find followed by append.
+5. Append a record: **O(1)**.
+6. Delete a record: **O(N)** find followed by clearing "live" bit of key.
+7. Garbage collection: **O(N²)** walk log, find duplicates and copy live records.
 
 The fundamental trade-off is that the implementation favours write simplicity over read performance.
 This is appropriate for configuration storage, where reads are relatively infrequent and datasets are small.
-It is less appropriate as a general-purpose database.
 
 ### Flash characteristics
 
@@ -62,19 +64,19 @@ Microcontrollers that support this include:
 2. STM32F4 family (can reprogram a single byte).
 3. Some ESP32 microcontrollers (using external SPI-NOR flash).
 
-### How much flash memory should I allocate for `flash-lsa`?
+## How much flash memory should I allocate for `flash-lsa`?
 
 `flash-lsa` will work using just a single sector (where a sector is the minimum erasable size of flash, `4096` bytes on the Raspberry Pi Pico)
 when using one bank of flash, or two sectors if using two banks of flash.
 
 However flash memory wears out if continually programmed and erased, and the more memory allocated for `flash-lsa` the less localized this wear is.
 
-So I recommend you allocate all the memory that is not otherwise used to `flash-lsa`. There is no disadvantage to doing this (since the
-memory is not otherwise used) and this will mean that the flash fills up less frequently and so wear is reduced. Indeed for some applications
-it may be the case the flash never fills up.
+Allocating more flash memory of `flash-lsa` means:
 
-So if you have 256KB of flash left over after you have programmed your Pico, then I recommend you allocate all of this 256KB
-(that is 256KB / 4KB = 64 sectors) to `flash-lsa`.
+1. It takes longer for the flash to fill up.
+2. Garbage collection is less frequently required.
+3. Flash wear is less localized.
+4. Read and write performance on a near-full large flash store is slower than on a near-full small flash store.
 
 ## What happens when the flash memory fills up
 

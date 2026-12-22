@@ -8,12 +8,10 @@ pub struct LsaReader<'a> {
 }
 
 impl<'a> LsaReader<'a> {
-    /// Size of sentinel record's payload.
-    pub const SENTINEL_PAYLOAD_SIZE: usize = 4;
-    /// Size of sentinel record's payload.
-    pub const SENTINEL_PAYLOAD_SIZE_U8: u8 = 4;
     /// Size of sentinel record.
     pub const SENTINEL_RECORD_SIZE: usize = 8;
+    /// Size of sentinel record.
+    pub const SENTINEL_RECORD_SIZE_U8: u8 = 8;
     /// Flag to specify record uses CRC checking.
     pub const USE_CRC: u8 = VariableU14::RESERVED_FLAG_U8;
 
@@ -135,10 +133,7 @@ impl LsaReader<'_> {
             // Skip the sentinel.
             if hdr.key != Key::SENTINEL {
                 // Only consider live records with a valid CRC.
-                if (hdr.key & Key::LIVE_BIT_MASK) != 0
-                    && (hdr.key & Key::ID_MASK) == key
-                    && hdr.is_valid
-                {
+                if (hdr.key & Key::LIVE_BIT_MASK) != 0 && (hdr.key & Key::ID_MASK) == key && hdr.is_valid {
                     return Ok(Some(cursor));
                 }
             }
@@ -154,13 +149,13 @@ impl LsaReader<'_> {
             return None;
         }
 
-        // The first two bytes are the key.
-        let key = u16::from_be_bytes([log[0], log[1]]);
-        // The next byte is the length, which is always 5 for a sentinel record.
-        let payload_size = usize::from(log[2] & !Self::USE_CRC);
+        // The first byte is the length, which is always 7 for a sentinel record.
+        let length = usize::from(log[0] & !Self::USE_CRC);
+        // The next two bytes are the key.
+        let key = u16::from_be_bytes([log[1], log[2]]);
 
         // Is it our sentinel key live and does it contain a 4-byte payload with the correct CRC?
-        if key == Key::SENTINEL && payload_size == Self::SENTINEL_PAYLOAD_SIZE + 1 {
+        if key == Key::SENTINEL && length == Self::SENTINEL_RECORD_SIZE - 1 {
             // Byte-3 is the CRC and the next 4 bytes are the generation.
             let crc = CrcDvbS2::calculate(&log[5..8]);
             if log[3] == RecordHeader::COMMITTED && log[4] == crc {
@@ -289,22 +284,15 @@ mod tests {
     fn pack_record_crc(flash: &mut [u8; FLASH_SIZE], cursor: usize, key: u16, payload: &[u8], crc: bool) -> usize {
         let mut idx = cursor;
 
-        // Write Key Header
+        // Write Length Header
         #[allow(clippy::cast_possible_truncation)]
         let Ok((key_bytes, k_size)) = VariableU14::encode(key) else {
             return 0;
         };
-        flash[idx] = key_bytes[0];
-        idx += 1;
-        if k_size == 2 {
-            flash[idx] = key_bytes[1];
-            idx += 1;
-        }
 
-        let payload_len = if crc { payload.len() + 2 } else { payload.len() + 1 };
-        // Write Length Header
+        let record_len = if crc { payload.len() + k_size + 2 } else { payload.len() + k_size + 1 };
         #[allow(clippy::cast_possible_truncation)]
-        let Ok((len_bytes, l_size)) = VariableU14::encode(payload_len as u16) else {
+        let Ok((len_bytes, l_size)) = VariableU14::encode(record_len as u16) else {
             return 0;
         };
         flash[idx] = if crc { len_bytes[0] | VariableU14::RESERVED_FLAG_U8 } else { len_bytes[0] };
@@ -313,6 +301,15 @@ mod tests {
             flash[idx] = len_bytes[1];
             idx += 1;
         }
+
+        // Write Key Header
+        flash[idx] = key_bytes[0];
+        idx += 1;
+        if k_size == 2 {
+            flash[idx] = key_bytes[1];
+            idx += 1;
+        }
+
         flash[idx] = RecordHeader::COMMITTED;
         idx += 1;
         if crc {
@@ -343,17 +340,17 @@ mod tests {
 
         let cursor = 0;
         let cursor = pack_record(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, payload);
-        assert_eq!([0x81, 0x06, 0x5A, b'A', b'B', b'C', b'D', b'E'], flash[0..8]);
+        assert_eq!([0x07, 0x81, 0x5A, b'A', b'B', b'C', b'D', b'E'], flash[0..8]);
         assert_eq!(8, cursor);
 
         let payload = [0xAA; 16];
         let cursor = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, &payload);
-        assert_eq!([0x82, 17, 0x5A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[8..17]);
+        assert_eq!([18, 0x82, 0x5A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[8..17]);
         assert_eq!(27, cursor);
 
         let payload = [0xAA; 128];
         let cursor = pack_record(&mut flash, 0, 0x0002 | Key::LIVE_BIT_MASK, &payload);
-        assert_eq!([0x82, 0x40, 0x41, 0x5A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[0..9]);
+        assert_eq!([0x40, 0x42, 0x82, 0x5A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[0..9]);
         assert_eq!(132, cursor);
     }
 
@@ -364,17 +361,17 @@ mod tests {
 
         let cursor = 0;
         let cursor = pack_record_with_crc(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, payload);
-        assert_eq!([0x81, 0x87, 0x5A, 0xCC, b'A', b'B', b'C', b'D', b'E'], flash[0..9]);
+        assert_eq!([0x88, 0x81, 0x5A, 0xCC, b'A', b'B', b'C', b'D', b'E'], flash[0..9]);
         assert_eq!(9, cursor);
 
         let payload = [0xAA; 16];
         let cursor = pack_record_with_crc(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, &payload);
-        assert_eq!([0x82, 0x92, 0x5A, 0x9F, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[9..19]);
+        assert_eq!([0x93, 0x82, 0x5A, 0x9F, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[9..19]);
         assert_eq!(29, cursor);
 
         let payload = [0xAA; 128];
         let cursor = pack_record_with_crc(&mut flash, 0, 0x0002 | Key::LIVE_BIT_MASK, &payload);
-        assert_eq!([0x82, 0xC0, 0x42, 0x5A, 0x44, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[0..10]);
+        assert_eq!([0xC0, 0x43, 0x82, 0x5A, 0x44, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA], flash[0..10]);
         assert_eq!(133, cursor);
     }
 
@@ -391,7 +388,7 @@ mod tests {
         let mut cursor = 0;
         cursor = pack_record(&mut flash, cursor, 0x0001 | Key::LIVE_BIT_MASK, payload);
         assert_eq!(9, cursor);
-        assert_eq!([0x81, 0x07, 0x5A, b'A', b'B', b'C', b'D', b'E', b'F'], flash[0..9]);
+        assert_eq!([8, 0x81, 0x5A, b'A', b'B', b'C', b'D', b'E', b'F'], flash[0..9]);
 
         _ = pack_record(&mut flash, cursor, 0x0002 | Key::LIVE_BIT_MASK, b"other_unrelated_data");
 
@@ -482,7 +479,7 @@ mod tests {
         let mut flash = [0xFFu8; FLASH_SIZE];
 
         _ = pack_record_with_crc(&mut flash, 0, 0x0001 | Key::LIVE_BIT_MASK, b"ABCDE");
-        assert_eq!(flash[0..9], [0x81, 0x87, 0x5a, 0xCC, b'A', b'B', b'C', b'D', b'E'],);
+        assert_eq!(flash[0..9], [0x88, 0x81, 0x5a, 0xCC, b'A', b'B', b'C', b'D', b'E'],);
 
         let log = &flash;
         let reader = LsaReader::new(log);
@@ -656,8 +653,8 @@ mod tests {
     fn test_record_ending_exactly_at_log_end_is_valid() {
         let mut flash = [0xFFu8; 9];
 
-        flash[0] = 0x81;
-        flash[1] = 7;
+        flash[0] = 8;
+        flash[1] = 0x81;
         flash[2] = RecordHeader::COMMITTED;
         flash[3..9].copy_from_slice(b"ABCDEF");
 
@@ -682,7 +679,7 @@ mod tests {
 
         let result = LsaReader::read_record_by_walking_log(truncated_log_view, key);
 
-        assert_eq!(result, Err(LsaError::ReadPayloadLengthOutOfRange));
+        assert_eq!(result, Err(LsaError::TruncatedPayload));
     }
 
     // =========================================================================
@@ -693,14 +690,14 @@ mod tests {
     fn test_generation() {
         let mut flash = [0xFFu8; FLASH_SIZE];
 
-        flash[..8].copy_from_slice(&[0xFF, 0xFE, 0x85, 0x5A, 0x3F, 0x01, 0x02, 0x03]);
+        flash[..8].copy_from_slice(&[0x87, 0xFF, 0xFE, 0x5A, 0x3F, 0x01, 0x02, 0x03]);
         let log = &flash;
         let result = LsaReader::read_record_by_walking_log(log, Key::SENTINEL & Key::ID_MASK);
 
         // not allowed to read sentinel record.
         assert!(result.is_err());
 
-        assert_eq!([0xFF, 0xFE, 0x85, 0x5A, 0x3F, 0x01, 0x02, 0x03], flash[0..8]);
+        assert_eq!([0x87, 0xFF, 0xFE, 0x5A, 0x3F, 0x01, 0x02, 0x03], flash[0..8]);
 
         let option = LsaReader::read_sentinel_generation(log);
         assert_eq!(option, Some(0x0001_0203));

@@ -41,9 +41,9 @@ where
         // Write the sentinel record with the CRC and the payload set to all 0xFF.
         // This will fail the CRC check and so won't register as a valid sentinel.
         // We set the CRC and generation after the the old log has been copied successfully.
-        page_buffer[0..2].copy_from_slice(&Key::SENTINEL.to_be_bytes());
         // Set the length
-        page_buffer[2] = (LsaReader::SENTINEL_PAYLOAD_SIZE_U8 + 1) | LsaReader::USE_CRC;
+        page_buffer[0] = (LsaReader::SENTINEL_RECORD_SIZE_U8 - 1) | LsaReader::USE_CRC;
+        page_buffer[1..3].copy_from_slice(&Key::SENTINEL.to_be_bytes());
         page_buffer[3..8].fill(ERASED_BYTE);
 
         let mut dst_flash_offset = 0;
