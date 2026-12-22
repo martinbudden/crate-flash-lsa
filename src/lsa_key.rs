@@ -63,10 +63,8 @@ pub struct RecordHeader {
     pub payload_data_start: usize,
     /// End of the payload data.
     pub payload_data_end: usize,
-    /// True if the record has been committed.
-    pub is_committed: bool,
-    /// True if either record had no CRC, or CRC is correct.
-    pub crc_ok: bool,
+    /// True if the record has been committed and either the record had no CRC, or the CRC is correct .
+    pub is_valid: bool,
 }
 
 impl RecordHeader {
@@ -151,8 +149,7 @@ impl RecordHeader {
                 key: Key::ERASED_FLASH_WORD,
                 payload_data_start: 0,
                 payload_data_end: 0,
-                is_committed: false,
-                crc_ok: false,
+                is_valid: false,
             });
         }
 
@@ -202,7 +199,8 @@ impl RecordHeader {
             received_crc == calculated_crc
         };
 
-        Ok(Self { key, payload_data_start, payload_data_end, is_committed, crc_ok })
+        let is_valid = is_committed && crc_ok;
+        Ok(Self { key, payload_data_start, payload_data_end, is_valid })
     }
 }
 

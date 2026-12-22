@@ -51,7 +51,7 @@ impl LsaReader<'_> {
             if hdr.key == Key::ERASED_FLASH_WORD {
                 return Ok(None);
             }
-            if hdr.key_is_live() && hdr.key != Key::SENTINEL && hdr.is_committed && hdr.crc_ok {
+            if hdr.key_is_live() && hdr.key != Key::SENTINEL && hdr.is_valid {
                 let record = KlvRecord {
                     key: hdr.key & Key::ID_MASK,
                     value: &self.log[hdr.payload_data_start..hdr.payload_data_end],
@@ -94,7 +94,7 @@ impl LsaReader<'_> {
                 continue;
             }
             // Check if this is the record we are looking for.
-            if hdr.key == key && hdr.is_committed && hdr.crc_ok {
+            if hdr.key == key && hdr.is_valid {
                 found_record = Some(KlvRecord {
                     key: hdr.key & Key::ID_MASK,                               // strip away the live bit
                     value: &log[hdr.payload_data_start..hdr.payload_data_end], // slice out the payload
@@ -137,8 +137,7 @@ impl LsaReader<'_> {
                 // Only consider live records with a valid CRC.
                 if (hdr.key & Key::LIVE_BIT_MASK) != 0
                     && (hdr.key & Key::ID_MASK) == key
-                    && hdr.is_committed
-                    && hdr.crc_ok
+                    && hdr.is_valid
                 {
                     return Ok(Some(cursor));
                 }

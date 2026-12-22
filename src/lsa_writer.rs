@@ -136,7 +136,7 @@ where
 
         // log::info!("hdr {0}, {1}, {2}", hdr.key, hdr.kl_size, hdr.payload_size);
         while hdr.key != Key::ERASED_FLASH_WORD {
-            if hdr.key == key_live && hdr.is_committed {
+            if hdr.key == key_live && hdr.is_valid {
                 // Check if the found payload data (excluding the CRC byte) is the same as the data we want to write.
                 // If it is, then we don't need to write it.
                 if hdr.payload_data_end - hdr.payload_data_start == data.len()

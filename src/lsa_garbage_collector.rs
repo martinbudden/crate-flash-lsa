@@ -89,7 +89,7 @@ where
             }
             let next_cursor = hdr.payload_data_end;
             // Copy live records, allowing them to span pages.
-            if (hdr.key & Key::LIVE_BIT_MASK) != 0 && hdr.is_committed && hdr.crc_ok {
+            if (hdr.key & Key::LIVE_BIT_MASK) != 0 && hdr.is_valid {
                 // Check if there is another record with the same key, if there is, then this is a dead record and we shouldn't copy it.
                 match LsaReader::find_record(src_log, hdr.key, next_cursor) {
                     Ok(Some(_)) => {
